@@ -8,3 +8,4 @@ rundoc_verdicts.jsonl
 .pytest_cache/
 *.egg-info/
 runs/
+data/hf_raw/

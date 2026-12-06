@@ -1,0 +1,71 @@
+"""Labels, actions and the prompt shared by training, eval and the live watcher."""
+from __future__ import annotations
+
+import json
+
+FAULTS = {
+    "healthy": "nothing wrong",
+    "divergence_nan": "loss or grad norm became nan/inf",
+    "loss_spike": "a short loss/grad spike that recovered",
+    "grad_explosion": "grad norm growing fast step after step, loss starting to rise",
+    "overfitting": "train loss falling while eval loss rises over several evals",
+    "collapse": "degenerate outputs: entropy/length/reward variance collapse, repeated text",
+    "reward_hacking": "training reward rising while held-out accuracy falls",
+    "noisy_eval_win": "a claimed improvement smaller than its measurement noise",
+    "oom": "out of GPU memory",
+    "stalled": "no progress for far longer than the normal step interval",
+    "job_terminated": "job or client killed, disconnected or preempted mid-run",
+    "silent_save_failure": "checkpoint/upload failed or never happened but the job carried on",
+    "eval_truncation": "many eval outputs cut off at the token limit",
+}
+
+ACTIONS = {
+    "healthy": "none",
+    "divergence_nan": "stop_and_lower_lr",
+    "loss_spike": "watch",
+    "grad_explosion": "stop_and_lower_lr",
+    "overfitting": "stop_use_best_checkpoint",
+    "collapse": "stop_and_revert",
+    "reward_hacking": "stop_and_revert",
+    "noisy_eval_win": "rerun_with_more_seeds",
+    "oom": "reduce_batch_or_length",
+    "stalled": "inspect_or_restart",
+    "job_terminated": "relaunch_detached_and_resume",
+    "silent_save_failure": "fix_saving_and_rerun",
+    "eval_truncation": "raise_max_tokens",
+}
+
+SYSTEM = (
+    "You watch ML training and evaluation jobs. Read the log window and decide if the job is healthy.\n"
+    "Fault labels: " + ", ".join(FAULTS) + ".\n"
+    "Reply with one JSON object only: "
+    '{"status": "ok"|"fault", "fault": <label>, "evidence": [line numbers], '
+    '"diagnosis": <one sentence with the key numbers>, "action": <action>}.\n'
+    "Actions: " + ", ".join(sorted(set(ACTIONS.values()))) + "."
+)
+
+
+def user_message(window: str) -> str:
+    return f"Log window:\n{window}"
+
+
+def answer(fault: str, evidence: list[int], diagnosis: str) -> str:
+    return json.dumps({
+        "status": "ok" if fault == "healthy" else "fault",
+        "fault": fault,
+        "evidence": evidence[-8:],
+        "diagnosis": diagnosis,
+        "action": ACTIONS[fault],
+    })
+
+
+def parse(text: str) -> dict | None:
+    """Pull the JSON object out of a model reply; None if unusable."""
+    s, e = text.find("{"), text.rfind("}")
+    if s < 0 or e <= s:
+        return None
+    try:
+        d = json.loads(text[s : e + 1])
+    except json.JSONDecodeError:
+        return None
+    return d if isinstance(d, dict) and d.get("fault") in FAULTS else None

@@ -1,0 +1,10 @@
+eval_out/
+data/real_raw/
+data/train.jsonl
+__pycache__/
+*.pyc
+rundoc_verdicts.jsonl
+.venv/
+.pytest_cache/
+*.egg-info/
+runs/

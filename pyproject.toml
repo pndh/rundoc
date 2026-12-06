@@ -1,0 +1,12 @@
+[project]
+name = "rundoc"
+version = "0.1.0"
+description = "Run Doctor: a self-hosted 8B model that watches ML training jobs and flags failures"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+rundoc = "rundoc.__main__:cli"
+
+[tool.setuptools]
+packages = ["rundoc"]

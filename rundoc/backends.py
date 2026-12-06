@@ -4,6 +4,7 @@ today and the fine-tuned Run Doctor we serve later are a config switch apart.
   --backend openrouter   frontier model through OpenRouter (OPENROUTER_API_KEY)
   --backend mistral      Mistral API (MISTRAL_API_KEY)
   --backend nebius       Nebius Token Factory (NEBIUS_API_KEY)
+  --backend meta         Meta Muse API (META_API_KEY or ~/.config/meta-api-key)
   --backend local        our model on vLLM, default http://localhost:8000/v1 (no key)
   --backend hosted       our model behind the hosted endpoint (RUNDOC_ENDPOINT + RUNDOC_API_KEY)
 
@@ -20,10 +21,16 @@ from pathlib import Path
 
 ENV_FILE = Path.home() / ".config" / "rundoc" / "env"
 
+# Reasoning models spend tokens thinking before the answer: give them room, keep the effort low.
+EXTRA = {
+    "meta": {"reasoning_effort": "low", "min_tokens": 2000},
+}
+
 PRESETS = {
     "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "anthropic/claude-sonnet-5.5"),
     "mistral": ("https://api.mistral.ai/v1", "MISTRAL_API_KEY", "mistral-large-latest"),
     "nebius": ("https://api.tokenfactory.nebius.com/v1", "NEBIUS_API_KEY", "zai-org/GLM-5.4"),
+    "meta": ("https://api.meta.ai/v1", "META_API_KEY", "muse-spark-1.3"),
     "local": ("http://localhost:8000/v1", None, "rundoc"),
     "hosted": (None, "RUNDOC_API_KEY", "rundoc"),
 }
@@ -37,6 +44,10 @@ def _env(name: str) -> str | None:
             k, _, v = line.partition("=")
             if k.strip() == name and v.strip():
                 return v.strip()
+    # a bare key file such as ~/.config/meta-api-key for META_API_KEY
+    bare = Path.home() / ".config" / name.lower().replace("_", "-")
+    if bare.is_file():
+        return bare.read_text().strip() or None
     return None
 
 
@@ -46,12 +57,15 @@ class Backend:
     endpoint: str
     model: str
     key: str | None
+    extra: dict | None = None
     usage_in: int = 0
     usage_out: int = 0
 
     def chat(self, content: str, max_tokens: int = 400, temperature: float = 0.0, timeout: int = 120) -> str:
+        extra = dict(self.extra or {})
+        max_tokens = max(max_tokens, extra.pop("min_tokens", 0))
         body = {"model": self.model, "messages": [{"role": "user", "content": content}],
-                "max_tokens": max_tokens, "temperature": temperature}
+                "max_tokens": max_tokens, "temperature": temperature, **extra}
         headers = {"Content-Type": "application/json", "User-Agent": "rundoc"}
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"
@@ -80,4 +94,4 @@ def make(name: str = "local", model: str | None = None, endpoint: str | None = N
     key = _env(key_var) if key_var else None
     if key_var and not key:
         raise SystemExit(f"backend {name!r} needs {key_var} (environment or {ENV_FILE})")
-    return Backend(name, url, model or default_model, key)
+    return Backend(name, url, model or default_model, key, EXTRA.get(name))

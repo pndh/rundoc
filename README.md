@@ -2,7 +2,7 @@
 
 A doctor for ML training runs. It reads a run's log as it streams, says whether the run is healthy,
 and when it is not, names the fault, cites the log lines, and suggests an action. Alerts go to
-Discord; a stop-type fault can stop the job.
+Discord.
 
 The doctor is any OpenAI-compatible model. Today that is a frontier model through an API. The goal
 is Run Doctor: an open 8B model (Ministral-3-8B) fine-tuned for this job, served by vLLM on your own

@@ -144,3 +144,31 @@ def test_forecast_export_from_recorded_checks(tmp_path, monkeypatch):
     forecast.export([str(out), "--horizon", "100"])
     got = {json.loads(l)["step"]: json.loads(l)["label"] for l in open(out)}
     assert got == {100: "negative", 250: "negative", 380: "positive", 420: "after"}
+
+
+def test_metrics_parse_and_state():
+    from rundoc.metrics import RunState, parse_line
+    r = parse_line("{'loss': '0.9342', 'grad_norm': '3.95', 'learning_rate': '2e-05', 'epoch': 0.1, 'step': 40}")
+    assert r["loss"] == 0.9342 and r["step"] == 40
+    assert parse_line("step 5 | loss=nan grad_norm=inf")["loss"] != parse_line("step 5 | loss=nan grad_norm=inf")["loss"]
+    assert parse_line("Loading weights from disk") is None
+    st = RunState()
+    for ln in ["  Total optimization steps = 400", "{'loss': 2.0, 'grad_norm': 1.0, 'step': 10}",
+               " 3%|  | 12/400 [00:10<05:00,  1.20it/s]", "{'loss': 1.5, 'grad_norm': 1.1, 'step': 20}"]:
+        st.feed(ln)
+    assert st.max_steps == 400 and st.step == 20
+    assert st.series("loss") == ([10.0, 20.0], [2.0, 1.5])
+
+
+def test_specs_sources():
+    from rundoc import specs
+    card = ("---\nbase_model: Qwen/Qwen2.5-7B\nlibrary_name: peft\n---\n### Training hyperparameters\n"
+            "- learning_rate: 0.0002\n- train_batch_size: 4\n- gradient_accumulation_steps: 8\n"
+            "- total_train_batch_size: 32\n- lr_scheduler_type: cosine\n- num_epochs: 3\n")
+    c = specs.from_model_card(card)
+    assert c["model"] == "Qwen/Qwen2.5-7B" and c["lr"] == 0.0002 and c["batch"] == 32 and c["peft"] == "LoRA"
+    log = specs.from_log(["***** Running training *****", "  Num examples = 12,000", "  Total optimization steps = 1,125",
+                          "trainable params: 40,370,176 || all params: 7,655,986,688 || trainable%: 0.5273"])
+    assert log["examples"] == 12000 and log["max_steps"] == 1125 and log["params"] == 7655986688
+    lines = specs.spec_lines(specs.merge(c, log))
+    assert lines[0].startswith("Qwen/Qwen2.5-7B (7.66B params, 40.4M trainable")

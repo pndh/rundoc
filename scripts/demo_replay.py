@@ -7,6 +7,7 @@ tqdm-style progress line, at a chosen speed. Pipe it into rundoc:
     | python -m rundoc watch --stdin --run demo-lr30 --backend meta --every 8
 
 Good runs to show (from the injection pilots):
+  (examples/replays/lr_x30.json and healthy.json ship with the repo)
   smol135-lr_x30-s2.json        loss jumps early and stays up      -> loss_divergence
   smol135-fp16_x100-s2.json     loss pinned at 0.0, grad_norm nan  -> divergence_nan
   qwen05-overfit_tiny32-s1.json eval loss turns up, train keeps falling -> overfitting
@@ -41,7 +42,20 @@ def main():
     total = d.get("max_steps") or (H[-1].get("step") if H else 0)
     name = (d.get("cfg") or {}).get("name", a.path.rsplit("/", 1)[-1])
     out = sys.stdout
-    out.write(f"***** Running training *****  run={name}  max_steps={total}\n")
+    base = d.get("base_model") or ""
+    # batch facts of the injection pilots (infra/modal_inject.py BASES), for runs that don't record them
+    known = {"smol135": (16, 1), "smol360": (8, 2), "qwen05": (4, 4)}.get((d.get("cfg") or {}).get("base"), (None, None))
+    d.setdefault("per_device_batch", known[0])
+    d.setdefault("grad_accum", known[1])
+    if base:
+        out.write(f"Loading checkpoint shards for model_name_or_path={base}\n")
+    out.write("***** Running training *****\n")
+    for k, v in (("Num examples", d.get("num_examples")), ("Num Epochs", d.get("num_epochs") or 1),
+                 ("Instantaneous batch size per device", d.get("per_device_batch")),
+                 ("Gradient Accumulation steps", d.get("grad_accum")), ("Total optimization steps", total)):
+        if v:
+            out.write(f"  {k} = {v:,}\n")
+    out.write(f"  run={name}\n")
     for e in H[a.start:]:
         out.write(fmt(e) + "\n")
         if not a.no_progress and "step" in e and "loss" in e:

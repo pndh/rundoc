@@ -6,6 +6,8 @@ USAGE = """rundoc: a doctor that watches ML training runs
   rundoc outcome  RUN LABEL [--at-step N] [--end-step N] [--censored] [--note TEXT]
   rundoc stop     RUN [--why TEXT]          (trainer with RundocCallback saves a checkpoint and stops)
   rundoc intervene RUN "WHAT CHANGED" [--at-step N]
+  rundoc tui      --file|--cmd|--stdin --run NAME [--backend ...]   (one screen: specs, curves, doctor)
+  rundoc tui      --run NAME                (attach to a run using RundocCallback)
   rundoc export   OUT.jsonl [--keep-intervened]
   rundoc export-forecast OUT.jsonl [--horizon 100]   (early warning: nan/inf within the next H steps)
   rundoc score
@@ -22,6 +24,9 @@ def cli():
     elif cmd == "outcome":
         from .records import outcome
         outcome(args[1:])
+    elif cmd == "tui":
+        from .tui import main
+        main(args[1:])
     elif cmd == "export":
         from .records import export
         export(args[1:])

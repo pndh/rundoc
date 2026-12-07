@@ -5,6 +5,9 @@ description = "An LLM that watches ML training runs, names the fault, and stops 
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+tui = ["textual>=1.0", "textual-plotext>=1.0"]
+
 [project.scripts]
 rundoc = "rundoc.__main__:cli"
 

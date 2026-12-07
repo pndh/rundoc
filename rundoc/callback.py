@@ -18,7 +18,7 @@ import json
 import threading
 import time
 
-from . import backends
+from . import backends, specs
 from .watch import Doctor, Tail
 
 try:
@@ -55,13 +55,36 @@ class RundocCallback(TrainerCallback):
                 self.busy = False
         threading.Thread(target=run, daemon=True).start()
 
+    def _keep(self, line: str):
+        """Doctor tail + runs/<run>/log.txt, which `rundoc tui --run NAME` follows."""
+        self.tail.push(line)
+        try:
+            with open(self.doc.dir / "log.txt", "a") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+
+    def on_train_begin(self, args, state, control, model=None, train_dataloader=None, **kw):
+        if not state.is_world_process_zero:
+            return
+        try:
+            s = specs.from_trainer(args, state, model, train_dataloader)
+            gs = specs.gpu()
+            if gs:
+                s.update(gpu=f"{len(gs)}x {gs[0]['name']}" if len(gs) > 1 else gs[0]["name"],
+                         gpu_mem_gb=round(gs[0]["mem_total"] / 1024) if gs[0].get("mem_total") else None)
+            (self.doc.dir / "specs.json").write_text(json.dumps(s, indent=1, default=str))
+            (self.doc.dir / "log.txt").write_text("")  # a fresh run under this name starts a fresh log
+        except Exception as e:  # noqa: BLE001  never break training over specs
+            self.doc.say(f"spec collection failed: {e}")
+
     def on_log(self, args, state, control, logs=None, **kw):
         if not state.is_world_process_zero or not logs:
             return
         # same shape as trainer_state.json log_history entries, so live windows match the HF training data
         rec = {k: (round(v, 6) if isinstance(v, float) else v) for k, v in logs.items()}
         rec["step"] = state.global_step
-        self.tail.push(str(rec))
+        self._keep(str(rec))
         if time.time() - self.last >= self.every:
             self.last = time.time()
             self._check_async()
@@ -85,6 +108,6 @@ class RundocCallback(TrainerCallback):
 
     def on_train_end(self, args, state, control, **kw):
         if state.is_world_process_zero:
-            self.tail.push(f"training finished at step {state.global_step}")
+            self._keep(f"training finished at step {state.global_step}")
             lines, age, total = self.tail.snapshot()
             self.doc.check(lines, age, total)

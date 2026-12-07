@@ -54,6 +54,26 @@ rundoc watch --file examples/grad_explosion.log --once --backend openrouter
 `examples/` contains two logs from real runs: `grad_explosion.log` (gradient norm rose from 0.08 to
 1.94 and the eval score dropped) and `healthy.log`.
 
+### TUI
+
+One screen per run: specs (collected automatically), live curves with the doctor's verdicts marked on
+them, step / ETA / throughput, GPU use, and the doctor's latest diagnosis and forecast.
+
+```bash
+pip install -e '.[tui]'
+python train.py 2>&1 | rundoc tui --stdin --run sft2 --backend meta
+rundoc tui --run sft2                 # attach to a run that uses RundocCallback
+rundoc tui --file train.log --no-doctor
+```
+
+Keys: `c` ask the doctor now, `s` twice to stop the run (the trainer saves a checkpoint first),
+`l` toggle the log, `p` pause the doctor, `q` quit. Try it without a GPU on a recorded run:
+
+```bash
+python scripts/demo_replay.py examples/replays/lr_x30.json --rate 4 \
+  | rundoc tui --stdin --run demo --backend meta --every 8
+```
+
 ### Trainer callback
 
 Works with Hugging Face `Trainer` and trainers built on it (TRL, Halo).

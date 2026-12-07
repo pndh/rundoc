@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 from . import backends
-from .digest import digest, render
+from .digest import digest, last_step, render
 from .prompt import SYSTEM, parse, user_message
 
 RUNS_DIR = Path(os.environ.get("RUNDOC_HOME", Path.home() / ".rundoc")) / "runs"
@@ -85,8 +85,10 @@ class Doctor:
     """One check = digest the recent log, ask the backend, record the answer."""
 
     def __init__(self, run: str, backend: backends.Backend, discord_hook: str | None = None,
-                 on_fault: str | None = None, quiet: bool = False):
+                 on_fault: str | None = None, quiet: bool = False, auto_stop: int = 0):
         self.run, self.backend, self.hook, self.on_fault, self.quiet = run, backend, discord_hook, on_fault, quiet
+        self.auto_stop = auto_stop  # stop after this many stop-type verdicts in a row (0 = never)
+        self.stop_streak, self.stopped = 0, False
         self.dir = RUNS_DIR / run
         self.dir.mkdir(parents=True, exist_ok=True)
         self.last_alert: str | None = None
@@ -112,16 +114,42 @@ class Doctor:
         verdict = parse(raw)
         stamp = dt.datetime.now().isoformat(timespec="seconds")
         with open(self.dir / "checks.jsonl", "a") as f:
-            f.write(json.dumps({"t": stamp, "lines": total, "age_s": round(age), "backend": self.backend.name,
+            f.write(json.dumps({"t": stamp, "step": last_step(lines), "lines": total, "age_s": round(age), "backend": self.backend.name,
                                 "model": self.backend.model, "latency_s": round(time.time() - t0, 1),
                                 "window": window, "verdict": verdict, "raw": raw}) + "\n")
-        self._react(stamp, verdict, raw, total)
+        self._react(stamp, verdict, raw, total, last_step(lines))
         return verdict
 
-    def _react(self, stamp, verdict, raw, total):
+    def request_stop(self, verdict: dict, step: int | None, why: str = "auto"):
+        """Ask the run to save a checkpoint and stop. The trainer callback watches for the STOP file
+        (all ranks, so DDP never hangs); for jobs without the callback, --on-fault runs as well.
+        Logged as an intervention, so the stopped run is not later scored as a missed failure."""
+        self.stopped = True
+        info = {"t": dt.datetime.now().isoformat(timespec="seconds"), "step": step, "fault": verdict.get("fault"),
+                "diagnosis": verdict.get("diagnosis", ""), "by": why}
+        (self.dir / "STOP").write_text(json.dumps(info))
+        with open(self.dir / "interventions.jsonl", "a") as f:
+            f.write(json.dumps({"t": info["t"], "step": step, "what": f"rundoc {why}-stop: {info['fault']}", "auto": why == "auto"}) + "\n")
+        msg = (f"⏹ **{self.run}**: {why}-stop after {self.stop_streak} straight `{info['fault']}` verdicts"
+               f" (step {step}). Saving a checkpoint and stopping. {info['diagnosis']}")
+        self.say(msg)
+        if self.hook:
+            try:
+                discord(self.hook, msg)
+            except Exception as e:  # noqa: BLE001
+                self.say(f"discord failed: {e}")
+        if self.on_fault:  # jobs without the callback: e.g. 'modal app stop -y ap-XXXX' (no checkpoint save)
+            self.say(f"running on-fault command: {self.on_fault}")
+            subprocess.run(self.on_fault, shell=True)
+
+    def _react(self, stamp, verdict, raw, total, step=None):
         if not verdict:
             self.say(f"{stamp} unparseable reply: {raw[:120]!r}")
             return
+        is_stop = verdict["fault"] != "healthy" and str(verdict.get("action", "")).startswith("stop")
+        self.stop_streak = self.stop_streak + 1 if is_stop else 0
+        if self.auto_stop and self.stop_streak >= self.auto_stop and not self.stopped:
+            self.request_stop(verdict, step)
         if verdict["fault"] == "healthy":
             self.say(f"{stamp} ok ({total} lines)")
             self.last_alert = None
@@ -137,7 +165,7 @@ class Doctor:
                 discord(self.hook, msg)
             except Exception as e:  # noqa: BLE001
                 self.say(f"discord failed: {e}")
-        if self.on_fault and str(verdict.get("action", "")).startswith("stop"):
+        if self.on_fault and is_stop and not self.auto_stop:
             self.say(f"running on-fault command: {self.on_fault}")
             subprocess.run(self.on_fault, shell=True)
 
@@ -160,10 +188,13 @@ def main(argv=None):
     ap.add_argument("--stall-check", type=float, default=600, help="also check after this many quiet seconds")
     ap.add_argument("--discord", default=os.environ.get("RUNDOC_DISCORD_WEBHOOK") or backends._env("RUNDOC_DISCORD_WEBHOOK"))
     ap.add_argument("--on-fault", default=None, help="shell command to run on a stop-type fault, e.g. 'modal app stop -y ap-XXXX'")
+    ap.add_argument("--auto-stop", type=int, nargs="?", const=2, default=0, metavar="N",
+                    help="after N stop-type verdicts in a row (default 2), write the run's STOP file so a trainer "
+                         "using RundocCallback saves a checkpoint and stops; --on-fault then runs too")
     ap.add_argument("--once", action="store_true", help="check the current log once and exit")
     a = ap.parse_args(argv)
 
-    doc = Doctor(a.run, backends.make(a.backend, a.model, a.endpoint), a.discord, a.on_fault)
+    doc = Doctor(a.run, backends.make(a.backend, a.model, a.endpoint), a.discord, a.on_fault, auto_stop=a.auto_stop)
     tail = Tail()
     if a.file:
         tail.follow_file(a.file)

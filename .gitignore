@@ -9,3 +9,8 @@ rundoc_verdicts.jsonl
 *.egg-info/
 runs/
 data/hf_raw/
+data/hf/
+data/inject/
+data/issues/
+data/teacher/
+data/*.log

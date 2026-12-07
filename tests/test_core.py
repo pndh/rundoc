@@ -50,3 +50,64 @@ def test_rules_catch_oom_and_nan():
     nan = "Log window:\njob: x | now: 00:00:00 | last line: 1 s ago\n" + "\n".join(
         f"L{i}: step {i} | loss {'nan' if i > 8 else 0.5} | grad_norm 1.0" for i in range(1, 11))
     assert rules_watch(nan)["fault"] == "divergence_nan"
+
+
+def test_forecast_parse_and_last_step():
+    from rundoc.digest import last_step
+    from rundoc.prompt import forecast_of
+    v = parse(answer("healthy", [], "ok", {"fault": "grad_explosion", "probability": 1.7, "horizon_steps": 300}))
+    assert forecast_of(v) == {"fault": "grad_explosion", "probability": 1.0, "horizon_steps": 300}
+    assert forecast_of({"forecast": {"fault": "nope"}}) is None
+    assert last_step(["{'loss': 1.0, 'step': 40}", "junk"]) == 40
+    assert last_step([" 37%|███ | 150/400 [01:02<02:00]"]) == 150
+
+
+def test_labels_forecast_intervention_censoring():
+    from rundoc.records import label_checks, score_run
+    cs = [{"step": s, "verdict": {"fault": "healthy"}} for s in (100, 200, 300, 400)]
+    cs[1]["verdict"] = {"fault": "healthy", "forecast": {"fault": "grad_explosion", "probability": 0.8, "horizon_steps": 200}}
+    o = {"label": "grad_explosion", "at_step": 300}
+    labs = label_checks(cs, o, [])
+    assert [l["now"] for l in labs] == ["healthy", "healthy", "grad_explosion", "grad_explosion"]
+    assert labs[0]["target"] == {"fault": "grad_explosion", "horizon_steps": 200}
+    r = score_run(cs, o, [])
+    assert r["warned_before"] and r["lead_steps"] == 100
+    labs = label_checks(cs, o, [{"step": 150, "what": "lr down"}])
+    assert [l["intervened"] for l in labs] == [False, True, True, True]
+    cen = label_checks(cs, {"label": "healthy", "censored": True}, [])
+    assert all(l["target"] is None for l in cen)
+
+
+def test_metric_lines_are_not_collapsed():
+    raw = [str({"loss": 2.0 - i / 100, "grad_norm": 1.0, "learning_rate": 1e-5, "step": i}) for i in range(30)]
+    raw += [f"Processed prompts: {i}%|##| {i}/100" for i in range(20)]
+    lines = digest(raw)
+    assert len(lines) == 31
+
+
+class _FakeBackend:
+    name, model, usage_in, usage_out = "fake", "fake", 0, 0
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+
+    def chat(self, content, **kw):
+        return self.replies.pop(0)
+
+
+def test_auto_stop_needs_a_streak_and_logs_intervention(tmp_path, monkeypatch):
+    import rundoc.watch as W
+    monkeypatch.setattr(W, "RUNS_DIR", tmp_path)
+    bad = answer("grad_explosion", [1], "grad norm 40x")
+    ok = answer("healthy", [], "fine")
+    doc = W.Doctor("r1", _FakeBackend([bad, ok, bad, bad]), quiet=True, auto_stop=2)
+    lines = ["{'loss': 1.0, 'grad_norm': 1.0, 'step': 10}"]
+    doc.check(lines, 1, 1)
+    doc.check(lines, 1, 1)          # healthy in between resets the streak
+    doc.check(lines, 1, 1)
+    assert not (tmp_path / "r1" / "STOP").exists()
+    doc.check(lines, 1, 1)          # second stop-type verdict in a row
+    stop = json.loads((tmp_path / "r1" / "STOP").read_text())
+    assert stop["fault"] == "grad_explosion" and stop["step"] == 10
+    iv = [json.loads(l) for l in open(tmp_path / "r1" / "interventions.jsonl")]
+    assert iv[0]["auto"] and iv[0]["step"] == 10

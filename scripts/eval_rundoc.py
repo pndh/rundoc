@@ -117,6 +117,7 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--max-tokens", type=int, default=400)
     ap.add_argument("--out", default="eval_out")
+    ap.add_argument("--trends", action="store_true", help="add computed trend lines to each window (rundoc/trends.py)")
     a = ap.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     seeds = [0] if a.watcher == "rules" or a.seeds == 1 else list(range(1, a.seeds + 1))
@@ -125,6 +126,12 @@ def main():
         if not (ROOT / "data" / f"test_{name}.jsonl").exists():
             print(f"[skip] no test_{name}.jsonl"); continue
         rows = load(name)[: a.limit or None]
+        if a.trends:
+            from rundoc.trends import add_trends
+            for r in rows:
+                c = r["messages"][0]["content"]
+                pre, sep, win = c.partition("Log window:\n")
+                r["messages"][0]["content"] = pre + sep + add_trends(win) if sep else c
         runs = []
         for seed in seeds:
             t0 = time.time()

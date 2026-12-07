@@ -60,6 +60,13 @@ def _compact_metrics(s: str) -> str:
     return f"{prefix}{{{', '.join(out)}, …}}"
 
 
+METRIC_KEY = re.compile(r"""['"]?\w*(loss|grad_norm|reward|acc|kl|entropy)\w*['"]?\s*[:=]\s*['"]?-?[\d.]""", re.I)
+
+
+def _is_metrics(s: str) -> bool:
+    return len(METRIC_KEY.findall(s)) >= 1 and len(KV.findall(s)) >= 2
+
+
 def digest(raw_lines: list[str], max_lines: int = 120, max_chars: int = 7000) -> list[Line]:
     """Clean, compact and de-duplicate a log tail. Returns the last lines that fit."""
     lines: list[Line] = []
@@ -75,8 +82,9 @@ def digest(raw_lines: list[str], max_lines: int = 120, max_chars: int = 7000) ->
     # Collapse runs of lines that differ only in numbers/hashes (progress bars, repeated warnings).
     merged: list[Line] = []
     count = 1
+    # Metric lines are never collapsed: their numbers ARE the signal.
     for ln in lines:
-        if merged and TEMPLATE.sub("#", merged[-1].text.split(" [×")[0]) == TEMPLATE.sub("#", ln.text):
+        if merged and not _is_metrics(ln.text) and TEMPLATE.sub("#", merged[-1].text.split(" [×")[0]) == TEMPLATE.sub("#", ln.text):
             count += 1
             src = merged[-1].src + ln.src
             merged[-1] = Line(f"{ln.text} [×{count} similar]", src)
@@ -102,3 +110,20 @@ def render(lines: list[Line], header: str) -> str:
 def evidence_lines(lines: list[Line], flagged_src: set[int]) -> list[int]:
     """Window line numbers (1-based) whose raw sources include a flagged raw line."""
     return [i + 1 for i, ln in enumerate(lines) if flagged_src.intersection(ln.src)]
+
+
+STEP_PATTERNS = [
+    re.compile(r"""['"](?:global_)?step['"]\s*:\s*['"]?(\d+)"""),   # {'step': 40}
+    re.compile(r"\b(\d+)/\d+\s*\["),                                # tqdm: 150/400 [01:02<02:00]
+    re.compile(r"\bstep[\s=:]+(\d+)", re.I),                         # step 40 | step=40
+]
+
+
+def last_step(raw_lines: list[str]) -> int | None:
+    """The latest training step mentioned in the log tail."""
+    for raw in reversed(raw_lines[-400:]):
+        for pat in STEP_PATTERNS:
+            m = pat.findall(raw)
+            if m:
+                return int(m[-1])
+    return None

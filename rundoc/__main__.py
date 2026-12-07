@@ -2,9 +2,12 @@ import sys
 
 USAGE = """rundoc: a doctor that watches ML training runs
 
-  rundoc watch    --file|--cmd|--stdin  --run NAME  [--backend openrouter|mistral|nebius|local|hosted]
-  rundoc outcome  RUN LABEL [--from-check N] [--note TEXT]
-  rundoc export   OUT.jsonl
+  rundoc watch    --file|--cmd|--stdin  --run NAME  [--backend ...] [--auto-stop [N]] [--on-fault CMD]
+  rundoc outcome  RUN LABEL [--at-step N] [--end-step N] [--censored] [--note TEXT]
+  rundoc stop     RUN [--why TEXT]          (trainer with RundocCallback saves a checkpoint and stops)
+  rundoc intervene RUN "WHAT CHANGED" [--at-step N]
+  rundoc export   OUT.jsonl [--keep-intervened]
+  rundoc score
   rundoc runs
 """
 
@@ -21,6 +24,9 @@ def cli():
     elif cmd == "export":
         from .records import export
         export(args[1:])
+    elif cmd in ("intervene", "score", "stop"):
+        from . import records
+        getattr(records, cmd)(args[1:])
     elif cmd == "runs":
         from .records import runs
         runs(args[1:])

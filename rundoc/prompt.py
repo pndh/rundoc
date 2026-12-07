@@ -8,6 +8,7 @@ FAULTS = {
     "divergence_nan": "loss or grad norm became nan/inf",
     "loss_spike": "a short loss/grad spike that recovered",
     "grad_explosion": "grad norm growing fast step after step, loss starting to rise",
+    "loss_divergence": "loss jumped well above its earlier best and stayed up (learning rate too high), no nan",
     "overfitting": "train loss falling while eval loss rises over several evals",
     "collapse": "degenerate outputs: entropy/length/reward variance collapse, repeated text",
     "reward_hacking": "training reward rising while held-out accuracy falls",
@@ -24,6 +25,7 @@ ACTIONS = {
     "divergence_nan": "stop_and_lower_lr",
     "loss_spike": "watch",
     "grad_explosion": "stop_and_lower_lr",
+    "loss_divergence": "stop_and_lower_lr",
     "overfitting": "stop_use_best_checkpoint",
     "collapse": "stop_and_revert",
     "reward_hacking": "stop_and_revert",
@@ -40,7 +42,9 @@ SYSTEM = (
     "Fault labels: " + ", ".join(FAULTS) + ".\n"
     "Reply with one JSON object only: "
     '{"status": "ok"|"fault", "fault": <label>, "evidence": [line numbers], '
-    '"diagnosis": <one sentence with the key numbers>, "action": <action>}.\n'
+    '"diagnosis": <one sentence with the key numbers>, "action": <action>, '
+    '"forecast": {"fault": <label you expect next, or healthy>, "probability": <0-1>, "horizon_steps": <int>}}.\n'
+    "fault is what is wrong now. forecast is what you expect to happen within horizon_steps if nothing changes.\n"
     "Actions: " + ", ".join(sorted(set(ACTIONS.values()))) + "."
 )
 
@@ -49,14 +53,30 @@ def user_message(window: str) -> str:
     return f"Log window:\n{window}"
 
 
-def answer(fault: str, evidence: list[int], diagnosis: str) -> str:
-    return json.dumps({
+def answer(fault: str, evidence: list[int], diagnosis: str, forecast: dict | None = None) -> str:
+    d = {
         "status": "ok" if fault == "healthy" else "fault",
         "fault": fault,
         "evidence": evidence[-8:],
         "diagnosis": diagnosis,
         "action": ACTIONS[fault],
-    })
+    }
+    if forecast:
+        d["forecast"] = forecast
+    return json.dumps(d)
+
+
+def forecast_of(v: dict | None) -> dict | None:
+    """The verdict's forecast, cleaned: label in FAULTS, probability in [0, 1], horizon > 0. None if absent or bad."""
+    f = (v or {}).get("forecast")
+    if not isinstance(f, dict) or f.get("fault") not in FAULTS:
+        return None
+    try:
+        p = min(1.0, max(0.0, float(f.get("probability", 0))))
+        h = int(f.get("horizon_steps") or 0)
+    except (TypeError, ValueError):
+        return None
+    return {"fault": f["fault"], "probability": p, "horizon_steps": h} if h > 0 else None
 
 
 def parse(text: str) -> dict | None:

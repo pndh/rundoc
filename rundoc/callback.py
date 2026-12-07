@@ -6,9 +6,15 @@
 Works with any Hugging Face Trainer, including TRL's trainers and Halo's SFT script. The callback
 keeps the run's log lines (metrics dicts as the Trainer prints them) and, every `every` seconds,
 asks the doctor in a background thread, so training never waits on it. Only rank 0 checks.
+
+Auto-stop: RundocCallback(..., auto_stop=2) stops after 2 stop-type verdicts in a row (2 rather
+than 1, so a single false alarm never kills a run). The doctor writes ~/.rundoc/runs/<run>/STOP;
+every rank polls that file, saves a checkpoint at the current step and stops together. A
+separate `rundoc watch --auto-stop` or `rundoc stop <run>` can trigger the same stop.
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -23,11 +29,18 @@ except ImportError:  # the rest of rundoc works without transformers
 
 class RundocCallback(TrainerCallback):
     def __init__(self, run: str, backend: str = "local", model: str | None = None, every: float = 60,
-                 discord: str | None = None, stop_on_fault: bool = False):
-        self.doc = Doctor(run, backends.make(backend, model), discord or backends._env("RUNDOC_DISCORD_WEBHOOK"))
+                 discord: str | None = None, auto_stop: int = 0, save_on_stop: bool = True,
+                 stop_on_fault: bool = False):
+        if stop_on_fault and not auto_stop:  # old flag: stop on the first stop-type verdict
+            auto_stop = 1
+        self.doc = Doctor(run, backends.make(backend, model), discord or backends._env("RUNDOC_DISCORD_WEBHOOK"),
+                          auto_stop=auto_stop)
         self.tail = Tail()
-        self.every, self.stop_on_fault = every, stop_on_fault
-        self.last, self.busy, self.stop_requested = 0.0, False, False
+        self.every, self.save_on_stop = every, save_on_stop
+        self.last, self.busy, self.done = 0.0, False, False
+        self.stop_file = self.doc.dir / "STOP"
+        if self.stop_file.exists():  # left over from an earlier run with this name: don't stop a fresh run
+            self.stop_file.rename(self.doc.dir / f"STOP.{int(time.time())}")
 
     def _check_async(self):
         if self.busy:
@@ -37,9 +50,7 @@ class RundocCallback(TrainerCallback):
 
         def run():
             try:
-                v = self.doc.check(lines, age, total)
-                if v and self.stop_on_fault and str(v.get("action", "")).startswith("stop"):
-                    self.stop_requested = True
+                self.doc.check(lines, age, total)
             finally:
                 self.busy = False
         threading.Thread(target=run, daemon=True).start()
@@ -47,12 +58,30 @@ class RundocCallback(TrainerCallback):
     def on_log(self, args, state, control, logs=None, **kw):
         if not state.is_world_process_zero or not logs:
             return
-        self.tail.push(str({k: (round(v, 6) if isinstance(v, float) else v) for k, v in logs.items()}))
+        # same shape as trainer_state.json log_history entries, so live windows match the HF training data
+        rec = {k: (round(v, 6) if isinstance(v, float) else v) for k, v in logs.items()}
+        rec["step"] = state.global_step
+        self.tail.push(str(rec))
         if time.time() - self.last >= self.every:
             self.last = time.time()
             self._check_async()
-        if self.stop_requested:
-            control.should_training_stop = True
+
+    def on_step_end(self, args, state, control, **kw):
+        # every rank checks, so all of them stop on the same step (no DDP hang)
+        if self.done or not self.stop_file.exists():
+            return
+        self.done = True
+        try:
+            info = json.loads(self.stop_file.read_text())
+        except Exception:  # noqa: BLE001
+            info = {}
+        if self.save_on_stop:
+            control.should_save = True
+        control.should_training_stop = True
+        if state.is_world_process_zero:
+            self.tail.push(f"rundoc stop at step {state.global_step}: {info.get('fault', 'requested')}"
+                           + (" (saving checkpoint)" if self.save_on_stop else ""))
+            self.doc.say(f"stopping at step {state.global_step}" + (", checkpoint will be saved" if self.save_on_stop else ""))
 
     def on_train_end(self, args, state, control, **kw):
         if state.is_world_process_zero:

@@ -26,6 +26,23 @@ from rundoc.callback import RundocCallback
 trainer = Trainer(..., callbacks=[RundocCallback(run="sft2", backend="openrouter")])
 ```
 
+### Auto-stop: save a checkpoint, then stop
+
+```python
+RundocCallback(run="sft2", backend="meta", auto_stop=2)   # stop after 2 stop-type verdicts in a row
+```
+
+When the doctor calls a stop-type fault (grad explosion, NaN, overfitting, collapse, reward hacking)
+twice in a row, rundoc writes `~/.rundoc/runs/<run>/STOP`. Every rank sees it, saves a checkpoint at
+the current step and stops together, so multi-GPU runs don't hang. Two in a row, not one, so a single
+false alarm never kills a run. The stop is logged as an intervention: export and scoring then treat
+it as "we acted", not as a wrong prediction.
+
+- `rundoc watch ... --auto-stop [N]` triggers the same stop from outside the process. A trainer that
+  uses the callback picks it up. For jobs without it, `--on-fault "modal app stop -y ap-XXXX"` runs as
+  well (no checkpoint save in that case).
+- `rundoc stop <run> --why "..."` stops a run by hand, the same way.
+
 Backends (`--backend`): `openrouter`, `mistral`, `nebius` (frontier and open models by API),
 `local` (vLLM at localhost:8000), `hosted` (`RUNDOC_ENDPOINT` + `RUNDOC_API_KEY`). Keys come from
 the environment or `~/.config/rundoc/env`. Discord alerts: `RUNDOC_DISCORD_WEBHOOK`.

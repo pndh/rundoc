@@ -1,7 +1,7 @@
 [project]
 name = "rundoc"
 version = "0.1.0"
-description = "Run Doctor: a self-hosted 8B model that watches ML training jobs and flags failures"
+description = "An LLM that watches ML training runs, names the fault, and stops bad runs before they waste GPU time"
 requires-python = ">=3.10"
 dependencies = []
 

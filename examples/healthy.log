@@ -1,0 +1,23 @@
+=== setup 12:59:47
+NVIDIA H200, 143771 MiB
+Version: 1.3.0
+Location: /usr/local/lib/python3.12/dist-packages
+Editable project location: /workspace
+HALO_FILE /halo/halo/__init__.py
+HALO_OK /halo/halo/__init__.py 2.11.0+cu130 0.22.0
+=== merge start model (runs/v3/adapter_r2) 13:00:23
+=== merge 13:00:55
+=== full eval (avg@16) 13:01:31
+=== setup 16:28:05
+NVIDIA H200, 143771 MiB
+Version: 1.3.0
+Location: /usr/local/lib/python3.12/dist-packages
+Editable project location: /workspace
+HALO_FILE /halo/halo/__init__.py
+HALO_OK /halo/halo/__init__.py 2.11.0+cu130 0.22.0
+=== merge start model (runs/v3/adapter_r2) 16:28:43
+=== merge 16:29:15
+=== full eval (avg@16) 16:29:51
+[eval] base seed=17 avg@16: {'amc23': 83.6, 'aime24': 46.2, 'aime25': 39.4, 'aime26': 41.2, 'hmmt26': 18.9, 'avg': 45.9}
+=== EVAL DONE 18:15:34
+exit code 0

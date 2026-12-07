@@ -8,6 +8,17 @@ The doctor is any OpenAI-compatible model. Today that is a frontier model throug
 is Run Doctor: an open 8B model (Ministral-3-8B) fine-tuned for this job, served by vLLM on your own
 GPU or behind a hosted endpoint.
 
+## Try it in 30 seconds
+
+Two real job logs ship in `examples/`: one GRPO run whose gradient norm climbed from 0.08 to 1.94
+and whose eval score then dropped, and one healthy eval job. With any backend key set:
+
+```bash
+pip install -e .
+rundoc watch --file examples/grad_explosion.log --once --backend openrouter
+rundoc watch --file examples/healthy.log --once --backend openrouter
+```
+
 ## Use
 
 ```bash
@@ -43,9 +54,22 @@ it as "we acted", not as a wrong prediction.
   well (no checkpoint save in that case).
 - `rundoc stop <run> --why "..."` stops a run by hand, the same way.
 
-Backends (`--backend`): `openrouter`, `mistral`, `nebius` (frontier and open models by API),
+Backends (`--backend`): `openrouter`, `mistral`, `nebius`, `meta` (frontier and open models by API),
 `local` (vLLM at localhost:8000), `hosted` (`RUNDOC_ENDPOINT` + `RUNDOC_API_KEY`). Keys come from
 the environment or `~/.config/rundoc/env`. Discord alerts: `RUNDOC_DISCORD_WEBHOOK`.
+
+## How well it works so far
+
+Test set C is 15 log windows from real runs (gradient blow-ups, reward hacking, stalled clients,
+a silent save failure, and healthy runs). It is small, so treat these as early numbers. Scored with
+`scripts/eval_rundoc.py`, mean of 3 seeds for the LLM:
+
+| Doctor | Label accuracy | False alarms on healthy runs | Cites the right log lines |
+| --- | --- | --- | --- |
+| LLM doctor (Meta Muse Spark 1.3) | 80% | 0% | 100% |
+| Rules baseline (typical alert thresholds) | 60% | 22% | 0% |
+
+The fine-tuned Ministral-3-8B doctor is in progress (`infra/`) and will be added to this table.
 
 ## Every run becomes training data
 

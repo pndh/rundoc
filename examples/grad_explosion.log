@@ -1,0 +1,24 @@
+=== setup 10:16:36
+NVIDIA H200, 143771 MiB
+Version: 1.3.0
+Location: /usr/local/lib/python3.12/dist-packages
+Editable project location: /workspace
+HALO_FILE /halo/halo/__init__.py
+HALO_OK /halo/halo/__init__.py 2.11.0+cu130 0.22.0
+[monitor] trackio on, DB in /out/gdpo2a/trackio
+=== merge start model (runs/v3/adapter_r2) 10:17:12
+=== offline GRPO (lr 2.0e-05, clip 1.0, 2 epochs, GA 32) 10:17:46
+[train r1] {"round": 1, "stage": "train", "train/steps": 64, "train/grad_norm_first": 0.07959, "train/grad_norm_last": 1.938, "train/grad_norm_mean": 0.95689515625}
+* Trackio project initialized: opse-gdpo2a
+* Trackio metrics logged to: /out/gdpo2a/trackio
+* View dashboard by running in your terminal:
+trackio show --project "opse-gdpo2a"
+* or by running in Python: trackio.show(project="opse-gdpo2a")
+* psutil detected, enabling automatic CPU/system metrics logging
+* Created new run: gdpo2a-rounds
+* Run finished. Uploading logs to Trackio (please wait...)
+=== merge 10:59:31
+=== quick eval (avg@4) 11:00:08
+[eval] base seed=17 avg@4: {'amc23': 55.6, 'aime24': 25.8, 'aime25': 20.0, 'aime26': 22.5, 'hmmt26': 10.6, 'avg': 26.9}
+=== QUICK DONE 11:14:51
+exit code 0

@@ -24,7 +24,7 @@ def finals(H):
     tr = [e["loss"] for e in H if "loss" in e and math.isfinite(e["loss"])]
     return {"eval_end": ev[-1] if ev else None, "eval_best": min(ev) if ev else None,
             "loss_end": st.median(tr[-5:]) if tr else None, "nonfinite": any(
-                "loss" in e and not math.isfinite(e["loss"]) for e in H)}
+                ("loss" in e and not math.isfinite(e["loss"])) or ("eval_loss" in e and not math.isfinite(e["eval_loss"])) for e in H)}
 
 
 def main():
@@ -38,7 +38,7 @@ def main():
     for r in recs:
         if r["cfg"]["fault"] == "clean":
             clean[r["cfg"]["base"]].append(finals(r["log_history"])["eval_end"])
-    noise = {b: (st.mean(v), st.pstdev(v)) for b, v in clean.items() if len(v) >= 2 and None not in v}
+    noise = {b: (st.mean(v), max(st.pstdev(v), 0.01 * st.mean(v))) for b, v in clean.items() if len(v) >= 2 and None not in v}
     rows = []
     wf = open(d.parent / f"{d.name}_windows.jsonl", "w")
     for r in recs:
@@ -51,6 +51,8 @@ def main():
         real_effect = bool(f["nonfinite"] or ev or (z is not None and z > 3))
         label = (sorted(ev, key=ev.get)[0] if ev else ("divergence_nan" if f["nonfinite"] else
                  ("degraded" if real_effect else "healthy")))
+        if r["error"] and "OutOfMemory" in r["error"]:
+            label = "oom"
         rows.append({"name": r["cfg"]["name"], "cause": r["cfg"]["fault"], "base": r["cfg"]["base"], "steps": r["global_step"],
                      "error": r["error"], "events": ev, "eval_end": f["eval_end"], "eval_best": f["eval_best"],
                      "eval_delta_vs_clean": delta, "z": z, "real_effect": real_effect, "label": label})

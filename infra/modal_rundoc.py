@@ -15,11 +15,12 @@ import modal
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 image = (modal.Image.from_registry("public.ecr.aws/whitecircle/halo:hopper-1.3.0").env({"PYTHONUNBUFFERED": "1"})
-         .add_local_dir(ROOT, "/r", ignore=["eval_out", "**/__pycache__", "data/real_raw", "*.log", ".git"]))
+         .add_local_dir(ROOT, "/r", ignore=["eval_out", "**/__pycache__", "data/real_raw", "data/hf_raw", "data/hf", "data/inject", "data/issues",
+                                          "data/train.jsonl", "data/teacher/*.score.json", "*.log", ".git", ".venv"]))
 app = modal.App("rundoc")
 REPO = "pndhpndh/opse-v2"
 
-COMMON = r"""set -o pipefail; mkdir -p /out /data /work; cd /r
+COMMON = r"""set -o pipefail; rm -rf /out /data /work /merged /dl /halo; mkdir -p /out /data /work; cd /r  # containers get reused: start clean
 st(){ echo "=== $* $(date -u +%H:%M:%S)"; }
 sync(){ hf upload {repo} /out runs/{run} --repo-type dataset > /out/sync.log 2>&1 && echo "[sync] ok" || { echo "[sync] FAILED"; tail -3 /out/sync.log; }; }
 st setup
@@ -29,8 +30,18 @@ hf download mistralai/Ministral-3-8B-Instruct-2512-BF16 --exclude '*consolidated
 
 EVAL = r"""wait $PV || { tail -20 /out/setup_vllm.log; st VLLM SETUP FAILED; sync; exit 1; }
 st eval {model}
-/venvs/vllm/bin/python scripts/eval_rundoc.py --model {model} --sets A_in,A_fmt,C --seeds {seeds} --out /out/eval 2>&1 | tee /out/eval.log | grep -E "^\[(A_in|A_fmt|C)\]|Error|Traceback" | cut -c1-400
+/venvs/vllm/bin/python scripts/eval_rundoc.py --model {model} --sets "${SETS:-A_in,A_fmt,C}" $EVAL_FLAGS --seeds {seeds} --out /out/eval 2>&1 | tee /out/eval.log | grep -E "^\[[^]]*\] |Error|Traceback" | cut -c1-400
 """
+
+
+OVERRIDES = ["SFT_SEED", "SFT_EPOCHS", "TRAIN", "SETS", "EVAL_FLAGS", "SEEDS", "FROM", "RUN"]
+
+
+def _env(env: dict):
+    """Warm containers keep os.environ between calls: drop every per-run override before applying this run's."""
+    for k in OVERRIDES:
+        os.environ.pop(k, None)
+    os.environ.update(env)
 
 
 def _run(sh: str) -> str:
@@ -41,29 +52,54 @@ def _run(sh: str) -> str:
 
 @app.function(image=image, gpu="H100", timeout=2 * 3600, memory=64 * 1024, cpu=8, secrets=[modal.Secret.from_name("hf-pndh")])
 def base(run: str, env: dict):
-    os.environ.update(env)
+    _env(env)
     seeds = env.get("SEEDS", "3")
     sh = COMMON.replace("{repo}", REPO).replace("{run}", run) + EVAL.replace("{model}", "/m").replace("{seeds}", seeds) + 'st done; sync'
     return _run(sh)
 
 
-@app.function(image=image, gpu="H200", timeout=4 * 3600, memory=128 * 1024, cpu=16, secrets=[modal.Secret.from_name("hf-pndh")])
+@app.function(image=image, gpu="H200", timeout=3 * 3600, memory=128 * 1024, cpu=16,
+              secrets=[modal.Secret.from_name("hf-pndh"), modal.Secret.from_name("rundoc-meta")])
 def sft(run: str, env: dict):
-    os.environ.update(env)
+    _env(env)
+    os.environ["RUN"] = run
     seeds = env.get("SEEDS", "3")
     sh = COMMON.replace("{repo}", REPO).replace("{run}", run) + r"""
-git clone -q https://github.com/whitecircle/halo.git /halo && (cd /halo && git checkout -q $(cat /r/infra/halo_base_commit.txt)) || { st HALO CLONE FAILED; exit 1; }
+for t in 1 2 3 4; do rm -rf /halo; git clone -q https://github.com/whitecircle/halo.git /halo && (cd /halo && git checkout -q $(cat /r/infra/halo_base_commit.txt)) && break; echo "clone attempt $t failed"; sleep $((t * 20)); done
+[ -f /halo/scripts/training/sft.py ] || { st HALO CLONE FAILED; sync; exit 1; }
 python -c "
-import json
+import json, os
 with open('/data/train.jsonl','w') as f:
-    for l in open('data/train.jsonl'):
+    for l in open(os.environ.get('TRAIN', 'data/train.jsonl')):
         f.write(json.dumps({'messages': json.loads(l)['messages']}) + '\n')
 "
-st sft; (cd /halo && PYTHONPATH=/halo torchrun --standalone --nproc_per_node=1 scripts/training/sft.py /r/infra/sft_rundoc.yaml) > /out/sft.log 2>&1 || { tail -30 /out/sft.log; st SFT FAILED; sync; exit 1; }
+N=$(wc -l < /data/train.jsonl); echo "train rows: $N"; [ "$N" -ge 100 ] || { st TRAIN FILE MISSING OR EMPTY - redeploy after creating it; sync; exit 1; }
+st sft; touch /out/sft.log
+# dogfooding: rundoc (Muse doctor) watches this training run; its records sync with the run's outputs
+( RUNDOC_HOME=/out/rundoc_home python -m rundoc watch --file /out/sft.log --run $RUN-sft --backend meta --every 120 > /out/rundoc_watch.log 2>&1 ) & WATCH=$!
+cp /r/infra/sft_rundoc.yaml /tmp/sft.yaml
+[ -n "$SFT_SEED" ] && sed -i "s/^seed: .*/seed: $SFT_SEED/" /tmp/sft.yaml
+[ -n "$SFT_EPOCHS" ] && sed -i "s/^num_train_epochs: .*/num_train_epochs: $SFT_EPOCHS/" /tmp/sft.yaml
+grep -E "^(seed|num_train_epochs|learning_rate):" /tmp/sft.yaml
+(cd /halo && PYTHONPATH=/halo torchrun --standalone --nproc_per_node=1 scripts/training/sft.py /tmp/sft.yaml) > /out/sft.log 2>&1 || { kill $WATCH; tail -30 /out/sft.log; st SFT FAILED; sync; exit 1; }
+sleep 5; kill $WATCH 2>/dev/null
 grep -oE "\{'loss'[^}]*\}" /out/sft.log | sed -n '1p;$p' | cut -c1-140
 A=$(ls -d /work/sft/checkpoint-* | sort -V | tail -1); [ -f $A/adapter_config.json ] || { st NO ADAPTER SAVED in $A; sync; exit 1; }
 cp -r $A /out/adapter; sync; st adapter uploaded
 st merge $A; python infra/merge_lora.py --base /m --ckpt $A --out /merged > /out/merge.log 2>&1 || { tail -20 /out/merge.log; st MERGE FAILED; sync; exit 1; }
+""" + EVAL.replace("{model}", "/merged").replace("{seeds}", seeds) + 'st done; sync'
+    return _run(sh)
+
+
+@app.function(image=image, gpu="H100", timeout=2 * 3600, memory=96 * 1024, cpu=8, secrets=[modal.Secret.from_name("hf-pndh")])
+def evalonly(run: str, env: dict):
+    """Re-score a trained adapter (runs/<FROM>/adapter on the HF repo) on new sets: merge, then eval."""
+    _env(env)
+    seeds = env.get("SEEDS", "3")
+    src = env["FROM"]
+    sh = COMMON.replace("{repo}", REPO).replace("{run}", run) + f"""
+hf download {REPO} --repo-type dataset --include "runs/{src}/adapter/*" --local-dir /dl > /dev/null || {{ st ADAPTER DOWNLOAD FAILED; exit 1; }}
+st merge; python infra/merge_lora.py --base /m --ckpt /dl/runs/{src}/adapter --out /merged > /out/merge.log 2>&1 || {{ tail -20 /out/merge.log; st MERGE FAILED; sync; exit 1; }}
 """ + EVAL.replace("{model}", "/merged").replace("{seeds}", seeds) + 'st done; sync'
     return _run(sh)
 

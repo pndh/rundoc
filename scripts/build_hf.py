@@ -59,14 +59,20 @@ def events(H) -> dict[str, int]:
     """label -> step where it became real."""
     out = {}
     w = warmup_end(H)
-    # NaN counts only if the LOSS goes non-finite and stays there (3 of the next 5 logs) or the run ends:
-    # a lone nan grad_norm on a skipped fp16 step is harmless and common.
+    # NaN counts only if it persists (3 of the next 5 logs) or the run ends. A log is bad if the loss is
+    # non-finite, or the grad norm is non-finite while the loss reads exactly 0.0 (HF's dead-run signature),
+    # or the eval loss is non-finite. A lone nan grad_norm on a skipped fp16 step is harmless and common.
+    def bad(e):
+        lo, gn, el = fnum(e.get("loss")), fnum(e.get("grad_norm")), fnum(e.get("eval_loss"))
+        return ((lo is not None and not math.isfinite(lo)) or (el is not None and not math.isfinite(el))
+                or (gn is not None and not math.isfinite(gn) and lo == 0.0))
     L = [(e.get("step", 0), fnum(e["loss"])) for e in H if "loss" in e]
-    for i, (s_, v) in enumerate(L):
-        if v is not None and not math.isfinite(v):
-            nxt = L[i + 1: i + 6]
-            persists = len(nxt) < 2 or sum(x is not None and not math.isfinite(x) for _, x in nxt) >= min(3, len(nxt))
-            if persists and s_ > w:
+    B = [(e.get("step", 0), bad(e)) for e in H if any(k in e for k in ("loss", "eval_loss"))]
+    for i, (s_, b) in enumerate(B):
+        if b:
+            nxt = B[i + 1: i + 6]
+            persists = len(nxt) < 2 or sum(x for _, x in nxt) >= min(3, len(nxt))
+            if persists and s_ >= w:
                 out["divergence_nan"] = s_
             if persists:
                 break

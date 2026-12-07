@@ -28,7 +28,18 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def load(name: str) -> list[dict]:
+    """A named test set (data/test_<name>.jsonl), or <path.jsonl>[:split1+split2] for the HF/inject sets."""
+    if ".jsonl" in name:
+        path, _, splits = name.partition(":")
+        rows = [json.loads(l) for l in open(ROOT / path)]
+        if splits:
+            rows = [r for r in rows if r["meta"].get("split") in splits.split("+")]
+        return rows
     return [json.loads(l) for l in open(ROOT / "data" / f"test_{name}.jsonl")]
+
+
+def exists(name: str) -> bool:
+    return (ROOT / name.partition(":")[0]).exists() if ".jsonl" in name else (ROOT / "data" / f"test_{name}.jsonl").exists()
 
 
 def score(rows: list[dict], preds: list[dict | None]) -> dict:
@@ -52,7 +63,12 @@ def score(rows: list[dict], preds: list[dict | None]) -> dict:
         if g_f and pred == gold:
             ev_n += 1
             cited = set(p.get("evidence") or []) if p else set()
-            ev_hit += bool(cited & set(r["meta"]["evidence"]))
+            ev_hit += bool(cited & set(r["meta"].get("evidence") or []))
+    # forecast: on windows with a known future, does the predicted next fault match (healthy counts)?
+    from rundoc.prompt import forecast_of
+    fut = [(r["meta"]["forecast_target"]["fault"], (forecast_of(p) or {}).get("fault", "healthy") if p else "healthy")
+           for r, p in zip(rows, preds) if r["meta"].get("forecast_target")]
+    fut_bad = [(g, q) for g, q in fut if g != "healthy"]
     f1 = lambda t, f_, n: 2 * t / (2 * t + f_ + n) if t else 0.0
     labels = [k for k in FAULTS if any(r["meta"]["fault"] == k for r in rows)]
     return {
@@ -63,6 +79,14 @@ def score(rows: list[dict], preds: list[dict | None]) -> dict:
         "false_alarm": alarms / max(healthy, 1),
         "evidence_hit": ev_hit / max(ev_n, 1),
         "valid_json": sum(p is not None for p in preds) / len(rows),
+        "forecast_acc": (sum(g == q for g, q in fut) / len(fut)) if fut else float("nan"),
+        "forecast_recall": (sum(g == q for g, q in fut_bad) / len(fut_bad)) if fut_bad else float("nan"),
+        # of windows whose run stayed healthy, how many got a fault forecast (the forecast false-alarm rate)
+        "forecast_false_alarm": (sum(q != "healthy" for g, q in fut if g == "healthy") / sum(g == "healthy" for g, _ in fut))
+        if any(g == "healthy" for g, _ in fut) else float("nan"),
+        # of fault forecasts made, how many were right (precision)
+        "forecast_precision": (sum(g == q for g, q in fut if q != "healthy") / sum(q != "healthy" for _, q in fut))
+        if any(q != "healthy" for _, q in fut) else float("nan"),
         "per_label_f1": {k: round(f1(*per[k]), 3) for k in labels},
     }
 
@@ -123,7 +147,7 @@ def main():
     seeds = [0] if a.watcher == "rules" or a.seeds == 1 else list(range(1, a.seeds + 1))
     summary = {}
     for name in a.sets.split(","):
-        if not (ROOT / "data" / f"test_{name}.jsonl").exists():
+        if not exists(name):
             print(f"[skip] no test_{name}.jsonl"); continue
         rows = load(name)[: a.limit or None]
         if a.trends:
@@ -143,12 +167,17 @@ def main():
                 preds = [parse(t) for t in texts]
             s = score(rows, preds); s["sec"] = round(time.time() - t0, 1)
             runs.append(s)
-            with open(out / f"{name}_seed{seed}.jsonl", "w") as f:
+            tag = Path(name.partition(":")[0]).stem + ("_" + name.partition(":")[2] if ":" in name else "") if ".jsonl" in name else name
+            with open(out / f"{tag}_seed{seed}.jsonl", "w") as f:
                 for r, t, p in zip(rows, texts, preds):
                     f.write(json.dumps({"gold": r["meta"], "reply": t, "pred": p}) + "\n")
             print(f"[{name} seed {seed}] " + " ".join(f"{k} {v:.3f}" for k, v in s.items() if isinstance(v, float)), flush=True)
-        agg = {k: (statistics.mean(r[k] for r in runs), statistics.pstdev(r[k] for r in runs))
-               for k in runs[0] if isinstance(runs[0][k], float)}
+        import math
+        agg = {}
+        for k in runs[0]:
+            vals = [r[k] for r in runs if isinstance(r.get(k), float) and not math.isnan(r[k])]
+            if isinstance(runs[0][k], float) and vals:
+                agg[k] = (statistics.mean(vals), statistics.pstdev(vals))
         summary[name] = {"mean_std": agg, "runs": runs}
         print(f"[{name}] " + " | ".join(f"{k} {m:.3f}±{s:.3f}" for k, (m, s) in agg.items()), flush=True)
     (out / "summary.json").write_text(json.dumps(summary, indent=1))

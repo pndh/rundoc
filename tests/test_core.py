@@ -111,3 +111,36 @@ def test_auto_stop_needs_a_streak_and_logs_intervention(tmp_path, monkeypatch):
     assert stop["fault"] == "grad_explosion" and stop["step"] == 10
     iv = [json.loads(l) for l in open(tmp_path / "r1" / "interventions.jsonl")]
     assert iv[0]["auto"] and iv[0]["step"] == 10
+
+
+def test_forecast_labels_one_step_before_crash_and_unknown_tail():
+    from rundoc.forecast import AFTER, NEGATIVE, POSITIVE, UNKNOWN, entry_from_line, first_event, label
+    tr = [{"step": s, "loss": 1.0, "grad_norm": 1.0} for s in range(0, 500, 10)]
+    tr[30]["grad_norm"] = float("nan")                      # event at step 300
+    e = first_event(tr)
+    assert e == 300
+    assert label(299, e, 490) == POSITIVE                   # one step before the crash: not healthy
+    assert label(200, e, 490) == POSITIVE                   # exactly 100 steps before
+    assert label(199, e, 490) == NEGATIVE                   # event lands past the horizon
+    assert label(300, e, 490) == AFTER
+    assert label(450, None, 490) == UNKNOWN                 # log ends before the horizon closes
+    assert label(390, None, 490) == NEGATIVE
+    assert entry_from_line("L3: {'loss': nan, 'grad_norm': inf, 'step': 7}")["step"] == 7
+    assert first_event([entry_from_line("L3: {'loss': nan, 'grad_norm': 1.0, 'step': 7}")]) == 7
+
+
+def test_forecast_export_from_recorded_checks(tmp_path, monkeypatch):
+    import rundoc.watch as W
+    from rundoc import forecast
+    monkeypatch.setattr(W, "RUNS_DIR", tmp_path)
+    d = tmp_path / "r"; d.mkdir()
+    rows = []
+    for s in (100, 250, 380, 420):
+        win = "\n".join(f"L{i}: {{'loss': {'nan' if st >= 400 else 1.0}, 'step': {st}}}"
+                        for i, st in enumerate(range(s - 40, s + 1, 10), 1))
+        rows.append({"step": s, "window": win, "verdict": None, "backend": "x", "model": "x"})
+    (d / "checks.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    out = tmp_path / "f.jsonl"
+    forecast.export([str(out), "--horizon", "100"])
+    got = {json.loads(l)["step"]: json.loads(l)["label"] for l in open(out)}
+    assert got == {100: "negative", 250: "negative", 380: "positive", 420: "after"}

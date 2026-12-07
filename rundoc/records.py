@@ -25,23 +25,27 @@ import argparse
 import json
 
 from .prompt import ACTIONS, FAULTS, SYSTEM, forecast_of, user_message
-from .watch import RUNS_DIR
+from . import watch
+
+
+def _root():
+    return watch.RUNS_DIR  # looked up at call time (RUNDOC_HOME, tests)
 
 
 def _checks(run: str) -> list[dict]:
-    p = RUNS_DIR / run / "checks.jsonl"
+    p = _root() / run / "checks.jsonl"
     return [json.loads(l) for l in open(p)] if p.exists() else []
 
 
 def _interventions(run: str) -> list[dict]:
-    p = RUNS_DIR / run / "interventions.jsonl"
+    p = _root() / run / "interventions.jsonl"
     return [json.loads(l) for l in open(p)] if p.exists() else []
 
 
 def _run_dir(run: str):
-    d = RUNS_DIR / run
+    d = _root() / run
     if not d.exists():
-        raise SystemExit(f"no run {run!r} in {RUNS_DIR}")
+        raise SystemExit(f"no run {run!r} in {_root()}")
     return d
 
 
@@ -108,7 +112,7 @@ def export(argv):
     a = ap.parse_args(argv)
     rows = skipped = 0
     with open(a.out, "w") as f:
-        for d in sorted(RUNS_DIR.glob("*")):
+        for d in sorted(_root().glob("*")):
             oc = d / "outcome.json"
             if not oc.exists():
                 continue
@@ -149,14 +153,14 @@ def score_run(checks: list[dict], o: dict, interventions: list[dict]) -> dict:
 
 
 def score(argv):
-    for d in sorted(RUNS_DIR.glob("*")):
+    for d in sorted(_root().glob("*")):
         oc = d / "outcome.json"
         if oc.exists():
             print(f"{d.name:28s} {json.dumps(score_run(_checks(d.name), json.loads(oc.read_text()), _interventions(d.name)))}")
 
 
 def runs(argv):
-    for d in sorted(RUNS_DIR.glob("*")):
+    for d in sorted(_root().glob("*")):
         cs = _checks(d.name)
         faults = sum(1 for c in cs if c["verdict"] and c["verdict"]["fault"] != "healthy")
         oc = d / "outcome.json"

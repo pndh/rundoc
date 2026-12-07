@@ -71,7 +71,7 @@ class Backend:
             headers["Authorization"] = f"Bearer {self.key}"
         req = urllib.request.Request(self.endpoint.rstrip("/") + "/chat/completions", json.dumps(body).encode(), headers)
         err = None
-        for attempt in range(3):
+        for attempt in range(6):
             try:
                 d = json.load(urllib.request.urlopen(req, timeout=timeout))
                 u = d.get("usage") or {}
@@ -80,7 +80,10 @@ class Backend:
                 return d["choices"][0]["message"]["content"] or ""
             except Exception as e:  # noqa: BLE001
                 err = e
-                time.sleep(2 ** attempt)
+                limited = "429" in str(e)  # rate limited: back off much longer than for a blip
+                if attempt >= (5 if limited else 2):
+                    break
+                time.sleep((5 if limited else 1) * 2 ** attempt)
         raise RuntimeError(f"{self.name} call failed: {err}")
 
 

@@ -45,9 +45,17 @@ def _env(env: dict):
 
 
 def _run(sh: str) -> str:
+    """Stream the job's output live (so `modal container logs` / rundoc tui can follow it) and
+    return its tail."""
+    import collections
     import subprocess
-    r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
-    return r.stdout[-8000:] + r.stderr[-2000:]
+    tail = collections.deque(maxlen=200)
+    p = subprocess.Popen(["bash", "-c", sh], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    for line in p.stdout:
+        print(line, end="", flush=True)
+        tail.append(line)
+    p.wait()
+    return "".join(tail)[-10000:]
 
 
 @app.function(image=image, gpu="H100", timeout=2 * 3600, memory=64 * 1024, cpu=8, secrets=[modal.Secret.from_name("hf-pndh")])
@@ -81,7 +89,8 @@ cp /r/infra/sft_rundoc.yaml /tmp/sft.yaml
 [ -n "$SFT_SEED" ] && sed -i "s/^seed: .*/seed: $SFT_SEED/" /tmp/sft.yaml
 [ -n "$SFT_EPOCHS" ] && sed -i "s/^num_train_epochs: .*/num_train_epochs: $SFT_EPOCHS/" /tmp/sft.yaml
 grep -E "^(seed|num_train_epochs|learning_rate):" /tmp/sft.yaml
-(cd /halo && PYTHONPATH=/halo torchrun --standalone --nproc_per_node=1 scripts/training/sft.py /tmp/sft.yaml) > /out/sft.log 2>&1 || { kill $WATCH; tail -30 /out/sft.log; st SFT FAILED; sync; exit 1; }
+# tee: the training log also streams to the app logs, so `rundoc tui --cmd "modal app logs rundoc"` can watch it live
+(cd /halo && PYTHONPATH=/halo torchrun --standalone --nproc_per_node=1 scripts/training/sft.py /tmp/sft.yaml) 2>&1 | tee /out/sft.log || { kill $WATCH; tail -30 /out/sft.log; st SFT FAILED; sync; exit 1; }
 sleep 5; kill $WATCH 2>/dev/null
 grep -oE "\{'loss'[^}]*\}" /out/sft.log | sed -n '1p;$p' | cut -c1-140
 A=$(ls -d /work/sft/checkpoint-* | sort -V | tail -1); [ -f $A/adapter_config.json ] || { st NO ADAPTER SAVED in $A; sync; exit 1; }

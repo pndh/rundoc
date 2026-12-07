@@ -64,15 +64,11 @@ def g(x) -> str:
 
 
 class StateTail(Tail):
-    """The watcher's Tail (what the doctor reads) that also feeds the structured RunState."""
+    """The watcher's Tail (what the doctor reads), sharing the structured RunState the TUI plots."""
 
     def __init__(self, state: RunState):
         super().__init__()
         self.state = state
-
-    def push(self, line: str):
-        super().push(line)
-        self.state.feed(line)
 
 
 class Checks:
@@ -243,8 +239,10 @@ class App_(App):
         st = self.state
         t = Text()
         age = time.time() - st.last_line_at
-        if self.tail and self.tail.ended or st.finished:
+        if st.finished:
             t.append(" finished ", style="bold reverse blue")
+        elif self.tail and self.tail.ended:
+            t.append(" log source ended ", style="bold reverse yellow")
         elif age > self.a.stall:
             t.append(f" stalled? no output {dur(age)} ", style="bold reverse yellow")
         else:
@@ -307,7 +305,7 @@ class App_(App):
         c = self.checks.items[-1]
         v = c.get("verdict") or {}
         fault = v.get("fault", "unparseable")
-        t.append(f"step {c.get('step', '?')}  ", style="dim")
+        t.append(f"step {c.get('step') if c.get('step') is not None else '–'}  ", style="dim")
         t.append(f" {fault} ", style="bold reverse " + FAULT_STYLE.get(fault, "red"))
         t.append(f"  {(c.get('t') or '')[11:19]}  {c.get('latency_s') or '?'}s\n", style="dim")
         if v.get("diagnosis"):
@@ -328,7 +326,7 @@ class App_(App):
         for c in self.checks.items[-12:][::-1]:
             v = c.get("verdict") or {}
             f, ff = v.get("fault", "?"), (v.get("forecast") or {}).get("fault", "healthy")
-            t.append(f"{str(c.get('step', '?')):>7} ", style="dim")
+            t.append(f"{str(c.get('step') if c.get('step') is not None else '–'):>7} ", style="dim")
             t.append(f"{f:<16}", style=FAULT_STYLE.get(f, "red"))
             if ff != "healthy":
                 t.append(f" ↗ {ff}", style="yellow")
@@ -352,7 +350,7 @@ class App_(App):
         try:
             lines, age, total = self.tail.snapshot()
             self.last_check, self.last_checked_total = time.time(), total
-            self.doc.check(lines, age, total)
+            self.doc.check(lines, age, total, self.state.rows_copy())
         finally:
             self.busy = False
 

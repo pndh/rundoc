@@ -103,6 +103,8 @@ def trend_lines(lines: list[str], max_keys: int = 6) -> list[str]:
 
 def add_trends(window: str) -> str:
     """Insert trend lines after the window header (first line of a rendered window)."""
+    if "\n[trend] " in window:  # already has them (built by rundoc.inputs)
+        return window
     head, _, body = window.partition("\n")
     t = trend_lines(body.splitlines())
     return "\n".join([head] + t + [body]) if t else window

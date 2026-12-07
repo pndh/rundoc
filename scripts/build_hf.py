@@ -26,12 +26,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from rundoc.digest import digest, render  # noqa: E402
-from rundoc.prompt import SYSTEM, user_message  # noqa: E402
+from rundoc.inputs import WINDOW_ENTRIES, build_prompt, build_window, fmt_entry  # noqa: E402
 
 PER_AUTHOR = 10
 MIN_TRAIN_POINTS = 20
-WINDOW_ENTRIES = 60
 
 
 def fnum(x):
@@ -134,16 +132,13 @@ def events(H) -> dict[str, int]:
     return out
 
 
-def line(e: dict) -> str:
-    rec = {k: (float(f"{v:.4g}") if isinstance(v, float) and math.isfinite(v) else v) for k, v in e.items()
-           if k not in ("total_flos",)}
-    return str(rec)
+line = fmt_entry
 
 
 def window(run_name: str, H: list[dict], cut: int) -> str:
-    """The log as the callback would show it, up to and including history entry index `cut`."""
-    lines = [line(e) for e in H[max(0, cut + 1 - WINDOW_ENTRIES): cut + 1]]
-    return render(digest(lines), f"job: {run_name} | now: -- | last line: 10 s ago")
+    """The log as the callback would show it, up to and including history entry index `cut`
+    (rundoc.inputs: the same builder live rundoc uses)."""
+    return build_window([line(e) for e in H[: cut + 1]], run_name)
 
 
 def future(H, cut) -> dict:
@@ -179,7 +174,7 @@ def example(run, H, cut, ev_steps, complete, source):
     else:
         target = None  # already failed, or the run stopped early: future unknown
     w = window(run["sweep"].split("/")[-1][:40] or "run", H, cut)
-    return {"messages": [{"role": "user", "content": SYSTEM + "\n\n" + user_message(w)}],
+    return {"messages": [{"role": "user", "content": build_prompt(w)}],
             "meta": {"fault": fault_now, "forecast_target": target, "future": future(H, cut), "run": run["id"],
                      "author": run["author"], "sweep": run["sweep"], "family": run["family"], "kind": run["kind"],
                      "created": run["created"], "split": split_of(run["author"]), "source": source}}

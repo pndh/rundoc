@@ -132,6 +132,10 @@ class RunState:
 
     # ------------------------------------------------------------ queries (call under no lock; copies)
 
+    def rows_copy(self) -> list[dict]:
+        with self.lock:
+            return list(self.rows)
+
     def keys(self) -> list[str]:
         with self.lock:
             seen: dict[str, int] = {}

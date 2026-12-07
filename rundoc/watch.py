@@ -22,8 +22,10 @@ import urllib.request
 from pathlib import Path
 
 from . import backends
-from .digest import digest, last_step, render
-from .prompt import SYSTEM, parse, user_message
+from .digest import last_step
+from .inputs import build_prompt, build_window
+from .metrics import RunState
+from .prompt import parse
 
 RUNS_DIR = Path(os.environ.get("RUNDOC_HOME", Path.home() / ".rundoc")) / "runs"
 
@@ -41,12 +43,14 @@ class Tail:
         self.total = 0
         self.lock = threading.Lock()
         self.ended = False
+        self.state = RunState()  # full metric history: the doctor's [history] line and the TUI's curves
 
     def push(self, line: str):
         with self.lock:
             self.buf.append(line.rstrip("\n"))
             self.total += 1
             self.last_line_at = time.time()
+        self.state.feed(line)
 
     def follow_file(self, path: str):
         def run():
@@ -101,13 +105,11 @@ class Doctor:
         if not self.quiet:
             print(f"[rundoc] {msg}", flush=True)
 
-    def check(self, lines: list[str], age: float, total: int) -> dict | None:
-        win = digest(lines)
-        header = f"job: {self.run} | now: {dt.datetime.now():%H:%M:%S} | last line: {_dur(age)} ago"
-        window = render(win, header)
+    def check(self, lines: list[str], age: float, total: int, rows: list[dict] | None = None) -> dict | None:
+        window = build_window(lines, self.run[:40], _dur(age), rows)
         t0 = time.time()
         try:
-            raw = self.backend.chat(SYSTEM + "\n\n" + user_message(window))
+            raw = self.backend.chat(build_prompt(window))
         except Exception as e:  # noqa: BLE001
             self.say(f"doctor call failed: {e}")
             return None
@@ -221,7 +223,7 @@ def main(argv=None):
                 break
             continue
         last_total, last_check = total, now
-        doc.check(lines, age, total)
+        doc.check(lines, age, total, tail.state.rows_copy())
         if a.once:
             break
     doc.say(f"done; tokens in={doc.backend.usage_in} out={doc.backend.usage_out}")

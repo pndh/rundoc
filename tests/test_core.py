@@ -1,5 +1,6 @@
 import json
 import random
+from pathlib import Path
 
 from rundoc.digest import digest, evidence_lines, render
 from rundoc.prompt import ACTIONS, FAULTS, answer, parse
@@ -172,3 +173,39 @@ def test_specs_sources():
     assert log["examples"] == 12000 and log["max_steps"] == 1125 and log["params"] == 7655986688
     lines = specs.spec_lines(specs.merge(c, log))
     assert lines[0].startswith("Qwen/Qwen2.5-7B (7.66B params, 40.4M trainable")
+
+
+def test_no_train_serve_skew():
+    """A run fed through the training-data path and through the live paths gives the same input."""
+    import importlib.util
+    import random
+    from rundoc.inputs import build_window, fmt_entry
+    from rundoc.watch import Tail
+    spec = importlib.util.spec_from_file_location("build_hf", Path(__file__).parent.parent / "scripts" / "build_hf.py")
+    bh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bh)
+    rng = random.Random(1)
+    H = []
+    for i in range(1, 91):  # sorted keys and floats, like a trainer_state.json from the Hub
+        H.append({"epoch": i / 90, "grad_norm": rng.uniform(0.5, 3) * (40 if i == 70 else 1),
+                  "learning_rate": 1e-4 * min(1, i / 10), "loss": 2.5 / (1 + i / 20) + rng.uniform(0, 0.05), "step": i * 5})
+        if i % 15 == 0:
+            H.append({"epoch": i / 90, "eval_loss": 2.0 / (1 + i / 30), "eval_runtime": 3.2, "step": i * 5})
+    H[80]["loss"] = float("nan")
+    train = bh.window("myrun", H, len(H) - 1)
+    # live callback: on_log dicts in Trainer order, values as strings (newer transformers)
+    cb = Tail()
+    for e in H:
+        logs = {k: str(v) for k, v in e.items() if k != "step"}
+        logs = dict(reversed(list(logs.items())))
+        cb.push(fmt_entry({**logs, "step": e["step"]}))
+    lines, _, _ = cb.snapshot()
+    assert build_window(lines, "myrun", "10 s", cb.state.rows_copy()) == train
+    # live stdout: the dicts as printed, with tqdm bars between them
+    so = Tail()
+    for e in H:
+        so.push(" 40%|████      | {}/450 [00:10<00:15,  9.10it/s]".format(e["step"]))
+        so.push(str(e))
+    lines, _, _ = so.snapshot()
+    assert build_window(lines, "myrun", "10 s", so.state.rows_copy()) == train
+    assert "[history] 450 steps logged; loss first" in train and "[trend]" in train

@@ -19,6 +19,7 @@ import threading
 import time
 
 from . import backends, specs
+from .inputs import fmt_entry
 from .watch import Doctor, Tail
 
 try:
@@ -50,7 +51,7 @@ class RundocCallback(TrainerCallback):
 
         def run():
             try:
-                self.doc.check(lines, age, total)
+                self.doc.check(lines, age, total, self.tail.state.rows_copy())
             finally:
                 self.busy = False
         threading.Thread(target=run, daemon=True).start()
@@ -81,10 +82,8 @@ class RundocCallback(TrainerCallback):
     def on_log(self, args, state, control, logs=None, **kw):
         if not state.is_world_process_zero or not logs:
             return
-        # same shape as trainer_state.json log_history entries, so live windows match the HF training data
-        rec = {k: (round(v, 6) if isinstance(v, float) else v) for k, v in logs.items()}
-        rec["step"] = state.global_step
-        self._keep(str(rec))
+        # same normalised shape as trainer_state.json entries in the training data (rundoc.inputs)
+        self._keep(fmt_entry({**logs, "step": state.global_step}))
         if time.time() - self.last >= self.every:
             self.last = time.time()
             self._check_async()
@@ -110,4 +109,4 @@ class RundocCallback(TrainerCallback):
         if state.is_world_process_zero:
             self._keep(f"training finished at step {state.global_step}")
             lines, age, total = self.tail.snapshot()
-            self.doc.check(lines, age, total)
+            self.doc.check(lines, age, total, self.tail.state.rows_copy())

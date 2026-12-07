@@ -56,6 +56,8 @@ rundoc watch --file examples/grad_explosion.log --once --backend openrouter
 
 ### TUI
 
+![rundoc tui on a replayed run that diverged after a 30x learning rate](docs/img/tui.png)
+
 One screen per run: specs (collected automatically), live curves with the doctor's verdicts marked on
 them, step / ETA / throughput, GPU use, and the doctor's latest diagnosis and forecast.
 

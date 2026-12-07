@@ -90,7 +90,7 @@ response. Recording the actual outcome of a run turns these checks into labelled
 
 ```bash
 rundoc outcome sft2 healthy --note "finished, eval improved"
-rundoc outcome gdpo5 grad_explosion --from-check 7 --note "eval fell 45.9 -> 26.9"
+rundoc outcome gdpo5 grad_explosion --at-step 620 --note "eval fell 45.9 -> 26.9"
 rundoc runs
 rundoc export recorded.jsonl
 ```

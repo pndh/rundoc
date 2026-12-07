@@ -1,81 +1,92 @@
 # rundoc
 
-A doctor for ML training runs. It reads a run's log as it streams, says whether the run is healthy,
-and when it is not, names the fault, cites the log lines, and suggests an action. Alerts go to
-Discord.
+rundoc monitors ML training runs with an LLM. It reads the training log as it is written, classifies
+the run as healthy or faulty, and reports the fault type, the log lines it is based on, and a
+suggested action. Alerts can be sent to Discord, and a faulty run can be stopped automatically after
+saving a checkpoint.
 
-The doctor is any OpenAI-compatible model. Today that is a frontier model through an API. The goal
-is Run Doctor: an open 8B model (Ministral-3-8B) fine-tuned for this job, served by vLLM on your own
-GPU or behind a hosted endpoint.
+Any OpenAI-compatible model can be used as the backend. A fine-tuned Ministral-3-8B model for
+self-hosted use is in development (see `infra/`).
 
-## Try it in 30 seconds
-
-Two real job logs ship in `examples/`: one GRPO run whose gradient norm climbed from 0.08 to 1.94
-and whose eval score then dropped, and one healthy eval job. With any backend key set:
+## Installation
 
 ```bash
+git clone https://github.com/pndh/rundoc.git
+cd rundoc
 pip install -e .
-rundoc watch --file examples/grad_explosion.log --once --backend openrouter
-rundoc watch --file examples/healthy.log --once --backend openrouter
 ```
 
-## Use
+Requires Python 3.10+.
+
+## Configuration
+
+API keys are read from environment variables or from `~/.config/rundoc/env`.
+
+| Backend | Description | Variables |
+| --- | --- | --- |
+| `openrouter` | OpenRouter API | `OPENROUTER_API_KEY` |
+| `mistral` | Mistral API | `MISTRAL_API_KEY` |
+| `nebius` | Nebius AI Studio | `NEBIUS_API_KEY` |
+| `meta` | Meta API | `META_API_KEY` |
+| `local` | vLLM server at `localhost:8000` | none |
+| `hosted` | Any OpenAI-compatible endpoint | `RUNDOC_ENDPOINT`, `RUNDOC_API_KEY` |
+
+Set `RUNDOC_DISCORD_WEBHOOK` to enable Discord alerts.
+
+## Usage
+
+### Command line
 
 ```bash
-pip install -e .
-
-# watch any log: a file, a command's output, or stdin
+# Watch a log file
 rundoc watch --file train.log --run sft2 --backend openrouter
+
+# Watch the output of a command
 rundoc watch --cmd "modal app logs ap-XXXX" --run sft2 --backend openrouter
+
+# Watch stdin
 python train.py 2>&1 | rundoc watch --stdin --run sft2 --backend local
+
+# Check a log once and exit
+rundoc watch --file examples/grad_explosion.log --once --backend openrouter
 ```
 
-Inside a Hugging Face / TRL / Halo trainer:
+`examples/` contains two logs from real runs: `grad_explosion.log` (gradient norm rose from 0.08 to
+1.94 and the eval score dropped) and `healthy.log`.
+
+### Trainer callback
+
+Works with Hugging Face `Trainer` and trainers built on it (TRL, Halo).
 
 ```python
 from rundoc.callback import RundocCallback
+
 trainer = Trainer(..., callbacks=[RundocCallback(run="sft2", backend="openrouter")])
 ```
 
-### Auto-stop: save a checkpoint, then stop
+### Auto-stop
 
 ```python
-RundocCallback(run="sft2", backend="meta", auto_stop=2)   # stop after 2 stop-type verdicts in a row
+RundocCallback(run="sft2", backend="openrouter", auto_stop=2)
 ```
 
-When the doctor calls a stop-type fault (grad explosion, NaN, overfitting, collapse, reward hacking)
-twice in a row, rundoc writes `~/.rundoc/runs/<run>/STOP`. Every rank sees it, saves a checkpoint at
-the current step and stops together, so multi-GPU runs don't hang. Two in a row, not one, so a single
-false alarm never kills a run. The stop is logged as an intervention: export and scoring then treat
-it as "we acted", not as a wrong prediction.
+With `auto_stop=N`, rundoc writes `~/.rundoc/runs/<run>/STOP` after N consecutive stop-type verdicts
+(grad explosion, NaN, overfitting, collapse, reward hacking). Every rank reads the file, saves a
+checkpoint at the current step, and exits, so multi-GPU runs stop together. The default of 2 avoids
+stopping on a single false positive. Stops are recorded as interventions and are excluded from
+scoring.
 
-- `rundoc watch ... --auto-stop [N]` triggers the same stop from outside the process. A trainer that
-  uses the callback picks it up. For jobs without it, `--on-fault "modal app stop -y ap-XXXX"` runs as
-  well (no checkpoint save in that case).
-- `rundoc stop <run> --why "..."` stops a run by hand, the same way.
+Related options:
 
-Backends (`--backend`): `openrouter`, `mistral`, `nebius`, `meta` (frontier and open models by API),
-`local` (vLLM at localhost:8000), `hosted` (`RUNDOC_ENDPOINT` + `RUNDOC_API_KEY`). Keys come from
-the environment or `~/.config/rundoc/env`. Discord alerts: `RUNDOC_DISCORD_WEBHOOK`.
+- `rundoc watch ... --auto-stop [N]` writes the same STOP file from outside the training process.
+- `rundoc watch ... --on-fault "CMD"` runs a shell command on a stop-type fault, for jobs that do not
+  use the callback (no checkpoint is saved).
+- `rundoc stop <run> --why "..."` stops a run manually.
 
-## How well it works so far
+### Run records
 
-Test set C is 15 log windows from real runs (gradient blow-ups, reward hacking, stalled clients,
-a silent save failure, and healthy runs). It is small, so treat these as early numbers. Scored with
-`scripts/eval_rundoc.py`, mean of 3 seeds for the LLM:
-
-| Doctor | Label accuracy | False alarms on healthy runs | Cites the right log lines |
-| --- | --- | --- | --- |
-| LLM doctor (Meta Muse Spark 1.3) | 80% | 0% | 100% |
-| Rules baseline (typical alert thresholds) | 60% | 22% | 0% |
-
-The fine-tuned Ministral-3-8B doctor is in progress (`infra/`) and will be added to this table.
-
-## Every run becomes training data
-
-Each check is saved to `~/.rundoc/runs/<run>/checks.jsonl` with the exact log window the doctor saw
-and what it said. When the run's real outcome is known, record it; the windows become labelled
-examples, checked against what actually happened rather than against the doctor's own opinion.
+Each check is appended to `~/.rundoc/runs/<run>/checks.jsonl` with the log window and the model's
+response. Recording the actual outcome of a run turns these checks into labelled training examples.
 
 ```bash
 rundoc outcome sft2 healthy --note "finished, eval improved"
@@ -84,15 +95,33 @@ rundoc runs
 rundoc export recorded.jsonl
 ```
 
-## Layout
+## Evaluation
 
-| Path | What |
+Test set C contains 15 log windows from real runs, covering gradient explosion, reward hacking,
+stalled jobs, a silent save failure, and healthy runs. Scored with `scripts/eval_rundoc.py`; LLM
+results are the mean of 3 seeds.
+
+| Method | Label accuracy | False alarm rate | Evidence hit rate |
+| --- | --- | --- | --- |
+| LLM (Meta Muse Spark 1.3) | 80% | 0% | 100% |
+| Rules baseline | 60% | 22% | 0% |
+
+The test set is small and these results are preliminary.
+
+## Project structure
+
+| Path | Description |
 | --- | --- |
-| `rundoc/watch.py` | log tailing, the check loop, alerts, run records |
-| `rundoc/backends.py` | where the doctor runs (API or our model) |
+| `rundoc/watch.py` | Log tailing, check loop, alerts, run records |
+| `rundoc/backends.py` | Model backends |
 | `rundoc/callback.py` | Trainer callback |
-| `rundoc/records.py` | outcomes and export to training data |
-| `rundoc/digest.py`, `prompt.py` | log window digest, labels, prompt, reply parser |
-| `rundoc/rules.py` | rules baseline (typical alert thresholds) |
-| `scripts/` | build simulated and real test sets, score any doctor on them |
-| `infra/` | Modal jobs: Halo LoRA SFT of Ministral, merge, 3-seed eval |
+| `rundoc/records.py` | Outcomes and training data export |
+| `rundoc/digest.py`, `rundoc/prompt.py` | Log digest, labels, prompt, response parser |
+| `rundoc/rules.py` | Rules baseline |
+| `scripts/` | Test set construction and evaluation |
+| `infra/` | Modal jobs for LoRA fine-tuning, merging, and evaluation |
+| `examples/` | Sample logs |
+
+## License
+
+MIT

@@ -7,6 +7,7 @@ USAGE = """rundoc: a doctor that watches ML training runs
   rundoc stop     RUN [--why TEXT]          (trainer with RundocCallback saves a checkpoint and stops)
   rundoc intervene RUN "WHAT CHANGED" [--at-step N]
   rundoc export   OUT.jsonl [--keep-intervened]
+  rundoc export-forecast OUT.jsonl [--horizon 100]   (early warning: nan/inf within the next H steps)
   rundoc score
   rundoc runs
 """
@@ -23,6 +24,9 @@ def cli():
         outcome(args[1:])
     elif cmd == "export":
         from .records import export
+        export(args[1:])
+    elif cmd == "export-forecast":
+        from .forecast import export
         export(args[1:])
     elif cmd in ("intervene", "score", "stop"):
         from . import records

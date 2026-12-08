@@ -66,6 +66,10 @@ def set_stop_flag(run: str, info: dict) -> bool:
     return r.returncode == 0
 
 
+def _g(x) -> str:
+    return f"{x:.4g}"
+
+
 def best_eval(rows: list[dict]) -> dict | None:
     """The best eval point vs the last one, for the 'which checkpoint should you keep' note."""
     key = next((k for k in ("eval_loss",) if any(k in r for r in rows)), None)
@@ -96,6 +100,21 @@ def summarize(run: str, doc: Doctor, tail: Tail, started: float, gpu: str | None
         notes.append(f"{be['metric']} was best at step {be['best_step']} ({be['best']:.4g}) and ended "
                      f"{be['last_vs_best']:.0%} worse at step {be['last_step']} ({be['last']:.4g}). "
                      "The run went past its best point: keep the best checkpoint, or stop near that step next time.")
+    from .inputs import plateau
+    flat_at = None
+    for i, r in enumerate(rows):
+        pl = plateau(rows[:i + 1]) if any(k.startswith(("eval", "test", "val")) for k in r) else None
+        if pl and pl["flat"]:
+            flat_at = pl
+            break
+    if flat_at:
+        end = plateau(rows)
+        last = max((r["step"] for r in rows if isinstance(r.get("step"), (int, float))), default=None)
+        if last:
+            frac = 1 - flat_at["last_step"] / last
+            notes.append(f"{flat_at['key']} stopped making clear gains around step {int(flat_at['last_step'])} "
+                         f"({_g(flat_at['now'])} then, {_g(end['now'])} at the end); {frac:.0%} of the steps came "
+                         "after that. Next time, decide whether that extra is worth its cost, or stop there.")
     if pre and pre.get("eval_measures_goal") is False:
         notes.append("Preflight said the eval does not measure the goal, so a good eval_loss here does not "
                      "mean the goal was met. Check it with the goal's own eval.")

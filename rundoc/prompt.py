@@ -15,6 +15,8 @@ FAULTS = {
     "noisy_eval_win": "a claimed improvement smaller than its measurement noise",
     "oom": "out of GPU memory",
     "stalled": "no progress for far longer than the normal step interval",
+    "plateau": "the held-out task score's recent evals are not clearly better than the ones before, "
+               "while training goes on: further steps may add little",
     "job_terminated": "job or client killed, disconnected or preempted mid-run",
     "silent_save_failure": "checkpoint/upload failed or never happened but the job carried on",
     "eval_truncation": "many eval outputs cut off at the token limit",
@@ -32,6 +34,7 @@ ACTIONS = {
     "noisy_eval_win": "rerun_with_more_seeds",
     "oom": "reduce_batch_or_length",
     "stalled": "inspect_or_restart",
+    "plateau": "consider_stopping",  # a cost call, not a failure: never counts toward auto-stop
     "job_terminated": "relaunch_detached_and_resume",
     "silent_save_failure": "fix_saving_and_rerun",
     "eval_truncation": "raise_max_tokens",

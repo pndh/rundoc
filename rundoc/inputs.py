@@ -14,6 +14,7 @@ the live path gives the same string.
 from __future__ import annotations
 
 import math
+import re
 
 from .digest import digest, render
 from .metrics import TQDM, parse_line
@@ -106,6 +107,70 @@ def history_line(rows: list[dict]) -> str | None:
     return "[history] " + "; ".join(parts) if parts else None
 
 
+TASK_SKIP = re.compile(r"loss|runtime|per_second|steps|epoch|samples", re.I)
+TASK_NAME = re.compile(r"acc|pass|score|f1|exact|correct|success|win|bleu|rouge", re.I)
+PLATEAU_EVALS = 3
+
+
+def task_key(rows: list[dict]) -> str | None:
+    """The held-out task score the run logs (higher is better), e.g. eval_accuracy or eval_exec_acc."""
+    for r in rows:
+        for k in r:
+            if re.match(r"(eval|test|val)[_/]", k) and TASK_NAME.search(k) and not TASK_SKIP.search(k):
+                return k
+    return None
+
+
+def plateau(rows: list[dict]) -> dict | None:
+    """Is the held-out task score still improving? Compares the mean of the last PLATEAU_EVALS evals with
+    the mean of the PLATEAU_EVALS before them, so one lucky or unlucky eval doesn't decide it."""
+    key = task_key(rows)
+    if not key:
+        return None
+    pts = [(r.get("step"), float(f"{r[key]:.4g}")) for r in rows
+           if isinstance(r.get(key), (int, float)) and math.isfinite(r[key]) and isinstance(r.get("step"), (int, float))]
+    if len(pts) < 2:
+        return None
+    best_s, best_v = max(pts, key=lambda p: p[1])
+    out = {"key": key, "first": pts[0][1], "best": best_v, "best_step": best_s, "now": pts[-1][1],
+           "last_step": pts[-1][0], "flat": False, "recent": None, "before": None, "reward": None}
+    w = PLATEAU_EVALS
+    if len(pts) >= 2 * w:
+        recent = sum(v for _, v in pts[-w:]) / w
+        before = sum(v for _, v in pts[-2 * w:-w]) / w
+        unit = all(0 <= v <= 1 for _, v in pts)
+        margin = 0.02 if unit else 0.02 * abs(before)  # smaller gains than this are eval noise
+        out.update(recent=recent, before=before, flat=recent - before < margin, since_step=pts[-2 * w][0])
+        reward = next((k for r in rows for k in r if k == "reward"), None) or \
+            next((k for r in rows for k in r if "reward" in k and "std" not in k and not k.startswith("eval")), None)
+        if reward:
+            mid = pts[-w][0]
+            rv = [(r["step"], r[reward]) for r in rows if isinstance(r.get(reward), (int, float))
+                  and isinstance(r.get("step"), (int, float)) and math.isfinite(r[reward]) and r["step"] > pts[-2 * w][0]]
+            x, y = [v for st, v in rv if st <= mid], [v for st, v in rv if st > mid]
+            if len(x) >= 3 and len(y) >= 3:
+                out["reward"] = (reward, sum(x) / len(x), sum(y) / len(y))
+    return out
+
+
+def task_line(rows: list[dict]) -> str | None:
+    p = plateau(rows)
+    if not p:
+        return None
+    line = (f"[task score] {p['key']} first {_g(p['first'])}, best {_g(p['best'])} at step {int(p['best_step'])}, "
+            f"now {_g(p['now'])}")
+    if p["recent"] is not None:
+        line += (f"; mean of the last {PLATEAU_EVALS} evals {_g(p['recent'])} vs {_g(p['before'])} "
+                 f"for the {PLATEAU_EVALS} before")
+        if p["reward"]:
+            k, a, b = p["reward"]
+            line += f" (mean {k} {_g(a)} -> {_g(b)} over the same stretch)"
+        if p["flat"]:
+            line += (". The recent evals are not clearly better than the ones before: gains have slowed to "
+                     "within eval noise")
+    return line
+
+
 def build_window(lines: list[str], run: str = "job", age: str = "10 s", rows: list[dict] | None = None) -> str:
     """lines: the log so far (or its tail). rows: every metric record of the run so far, when the
     caller keeps more history than `lines` (live RunState); otherwise parsed from `lines`."""
@@ -116,10 +181,10 @@ def build_window(lines: list[str], run: str = "job", age: str = "10 s", rows: li
     window = add_trends(window)
     if rows is None:
         rows = [r for ln in norm if ln.startswith(ENTRY_PREFIX) and (r := parse_line(ln))]
-    h = history_line(rows)
-    if h:
+    extra = [x for x in (history_line(rows), task_line(rows)) if x]
+    if extra:
         head, _, body = window.partition("\n")
-        window = f"{head}\n{h}\n{body}"
+        window = "\n".join([head, *extra, body])
     return window
 
 

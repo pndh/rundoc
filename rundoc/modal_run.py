@@ -165,7 +165,7 @@ def main(argv=None):
 
     pre = None
     if not a.skip_preflight:
-        pre = preflight.review(a.target, a.goal, a.data, None if a.no_llm else be)
+        pre = preflight.review(a.target, a.goal, a.data, None if a.no_llm else be, deps=a.deps is not False)
         print(preflight.report(pre), flush=True)
         preflight.save(pre, run)
         high = [x for x in pre["issues"] if x.get("severity") == "high"]
@@ -182,14 +182,19 @@ def main(argv=None):
     app = {"id": None}
     cmd = ["modal", "run", "--detach", a.target, *extra]
     doc.say(f"launching: {' '.join(cmd)}")
+    doc.say(f"live dashboard, in another terminal: rundoc tui --run {run}")
     started = time.time()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                             env={**os.environ, "PYTHONUNBUFFERED": "1", "RUNDOC_RUN": run})
+
+    log = open(doc.dir / "log.txt", "a")  # `rundoc tui --run NAME` follows this file and checks.jsonl
 
     def pump():
         for line in iter(proc.stdout.readline, ""):
             sys.stdout.write(line)
             sys.stdout.flush()
+            log.write(line)
+            log.flush()
             if not app["id"] and (m := APP_ID.search(line)):
                 app["id"] = m.group(1)
                 _update_meta(doc, app_id=app["id"])

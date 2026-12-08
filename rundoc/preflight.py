@@ -35,7 +35,13 @@ Judge, concretely and only from what you are shown:
   eval split taken from the training distribution cannot show transfer to other prompt formats.)
 - Is the data likely to teach what the goal needs (size, diversity, filtering, leakage into eval)?
 - Method risks: epochs, learning rate, LoRA rank, checkpointing, decoding settings at eval.
+- Does the script log a task score DURING training (accuracy, pass@1, a held-out success rate), so a
+  watcher can see mid-run whether the model is getting better at the task and not just lowering loss?
 Do not invent problems the script rules out. Skip generic advice. Do not repeat the rule findings: add only what they miss.
+Libraries change between versions. When you are given the installed docs for the arguments the script uses,
+any claim about what an argument means (units, what a batch size counts, defaults) must agree with those
+docs, not with what you remember from other versions. Without such docs, don't mark a library-semantics
+claim "high".
 
 Answer with JSON only:
 {"verdict": "go" | "fix_first" | "rethink",
@@ -126,6 +132,37 @@ def rule_findings(scan: dict, fn: str | None) -> list[dict]:
     return f
 
 
+TASK_NAME = r"(acc|pass|score|exact|f1|correct|success|win_rate|solved)"
+TASK_LITERAL = re.compile(r"[\"'](?:eval|test|val|heldout|held_out)[_/][\w@/]*" + TASK_NAME + r"[\w@/]*[\"']", re.I)
+TASK_LOG = re.compile(r"\.log\(\s*\{[^}]*?[\"'][\w@/]*" + TASK_NAME + r"[\w@/]*[\"']", re.I | re.S)
+
+
+def logs_task_metric(src: str) -> bool:
+    return bool(re.search(r"compute_metrics\s*=", src) or TASK_LITERAL.search(src) or TASK_LOG.search(src))
+
+
+def task_metric_findings(src: str, scan: dict) -> list[dict]:
+    """Does the run log a task score while it trains? Loss alone can fall while the task doesn't improve."""
+    training = any(TRAINER_KEYS & c["kwargs"].keys() for c in scan["configs"])
+    if not training:
+        return []
+    task = logs_task_metric(src)
+    reward = "reward_funcs" in src or "reward_fn" in src
+    if task:
+        return []
+    if reward:
+        return [{"severity": "low", "source": "rule",
+                 "what": "only the training reward is logged, no held-out task score. If the model games the "
+                         "reward, the curves still look healthy",
+                 "fix": "every N steps, score ~50 held-out problems with the real check and log it, e.g. "
+                        "trainer.log({'eval_acc': x})"}]
+    return [{"severity": "medium", "source": "rule",
+             "what": "only loss is logged. Loss can keep falling while the model gets no better at the task, "
+                     "and nothing in this run would show it",
+             "fix": "every N steps, run ~50 held-out task examples and log the score, e.g. "
+                    "trainer.log({'eval_acc': x}) in a TrainerCallback, or pass compute_metrics="}]
+
+
 def _shape(text: str) -> str:
     """A prompt's format: its first few words with numbers and quoted parts blanked out."""
     t = re.sub(r"\d+", "N", text.strip().lower())
@@ -194,22 +231,37 @@ def _parse_json(text: str) -> dict | None:
         return None
 
 
-def review(target: str, goal: str | None = None, data: str | None = None, backend: backends.Backend | None = None) -> dict:
+def review(target: str, goal: str | None = None, data: str | None = None, backend: backends.Backend | None = None,
+           deps: bool = False) -> dict:
     path, fn = split_target(target)
     src = path.read_text()
     scan = scan_script(src, fn)
-    findings = rule_findings(scan, fn)
+    findings = rule_findings(scan, fn) + task_metric_findings(src, scan)
+    if logs_task_metric(src):  # eval runs in a callback instead of eval_strategy: that is covered
+        findings = [x for x in findings if "no evaluation during training" not in x["what"]]
     stats = None
     if data:
         stats = data_stats(Path(data))
         findings += data_findings(stats)
-    result = {"target": target, "goal": goal, "scan": scan, "data": stats, "issues": findings,
+    dep = None
+    if deps:
+        from . import depcheck
+        from .modal_run import modal_python
+        py = modal_python()
+        print("[rundoc] dependency check: building the job's image and testing its calls on a CPU sandbox ...", flush=True)
+        dep = depcheck.check(path, src, fn, py) if py else {"skipped": "no Python with `modal` found"}
+        findings += dep.pop("findings", [])
+    result = {"target": target, "goal": goal, "scan": scan, "data": stats, "deps": dep, "issues": findings,
               "verdict": "fix_first" if any(x["severity"] == "high" for x in findings) else "go"}
     if backend is None:
         return result
     msg = (REVIEW + f"\n\n[goal]\n{goal or '(not given: infer it from the script and say so)'}\n"
            f"\n[function to run]\n{fn or '(whole script)'}\n\n[rule findings]\n{json.dumps(findings, indent=1)}\n"
            + (f"\n[training data stats]\n{json.dumps(stats, indent=1)}\n" if stats else "")
+           + (f"\n[installed library versions in the job's image]\n{json.dumps(dep.get('versions'))}\n"
+              if dep and dep.get("versions") else "")
+           + (f"\n[installed docs for the arguments this script uses]\n{json.dumps(dep.get('docs'), indent=1)[:12000]}\n"
+              if dep and dep.get("docs") else "")
            + f"\n[script: {path.name}]\n{_excerpt(src)}")
     try:
         raw = backend.chat(msg, max_tokens=1500)
@@ -240,6 +292,13 @@ def report(r: dict) -> str:
     d = r.get("data")
     if d:
         out.append(f"  data: {d['rows']} rows, {d['distinct_prompts']} distinct prompts, {d['prompt_formats']} formats")
+    dp = r.get("deps")
+    if dp:
+        if dp.get("versions"):
+            out.append("  deps: " + ", ".join(f"{k} {v}" for k, v in sorted(dp["versions"].items()))
+                       + f" ({dp.get('checked_calls', 0)} library calls checked)")
+        elif dp.get("skipped"):
+            out.append(f"  deps: not checked ({dp['skipped'][:300]})")
     rank = {"high": 0, "medium": 1, "low": 2}
     for x in sorted(r["issues"], key=lambda x: rank.get(x.get("severity"), 3)):
         out.append(f"  [{x.get('severity', '?')}] {x['what']}" + (f"\n      fix: {x['fix']}" if x.get("fix") else ""))
@@ -262,6 +321,9 @@ def add_args(ap: argparse.ArgumentParser):
     ap.add_argument("--goal", help="what the run is for, in one line; the doctor judges the plan against it")
     ap.add_argument("--data", help="a local JSONL sample of the training data, for size and format checks")
     ap.add_argument("--no-llm", action="store_true", help="rule checks only")
+    ap.add_argument("--deps", action=argparse.BooleanOptionalAction, default=None,
+                    help="check the script's library calls against the versions its Modal image installs "
+                         "(a CPU sandbox, about a cent; on by default in `rundoc modal`)")
 
 
 def main(argv=None):
@@ -273,7 +335,7 @@ def main(argv=None):
     add_backend_args(ap)
     a = ap.parse_args(argv)
     be = None if a.no_llm else backends.make(a.backend, a.model, a.endpoint)
-    r = review(a.target, a.goal, a.data, be)
+    r = review(a.target, a.goal, a.data, be, deps=bool(a.deps))
     print(report(r))
     if a.run:
         print(f"saved {save(r, a.run)}")

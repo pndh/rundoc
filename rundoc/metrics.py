@@ -16,7 +16,7 @@ import time
 from .trends import KV
 
 TQDM = re.compile(r"(\d+)/(\d+)\s*\[([\d:]+)<([\d:?]+)(?:,\s*([\d.]+)\s*(it/s|s/it))?")
-METRICISH = re.compile(r"loss|grad_norm|reward|kl|entropy|acc|learning_rate|length|clip", re.I)
+METRICISH = re.compile(r"loss|grad_norm|reward|kl|entropy|acc|learning_rate|length|clip|pass|score|f1|exact|correct|success|win_rate", re.I)
 NOT_SERIES = ("epoch", "step", "global_step", "total_flos", "train_runtime", "train_samples_per_second",
               "train_steps_per_second", "eval_runtime", "eval_samples_per_second", "eval_steps_per_second")
 

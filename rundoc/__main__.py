@@ -2,7 +2,10 @@ import sys
 
 USAGE = """rundoc: a doctor that watches ML training runs
 
-  rundoc watch    --file|--cmd|--stdin  --run NAME  [--backend ...] [--auto-stop [N]] [--on-fault CMD]
+  rundoc modal    FILE.py::FN [--run NAME] [--goal TEXT] [--data SAMPLE.jsonl] [--auto-stop [N]] [-- ARGS]
+                  (preflight, launch on Modal, watch, stop with a checkpoint, cost + best-checkpoint report)
+  rundoc preflight FILE.py[::FN] [--goal TEXT] [--data SAMPLE.jsonl] [--no-llm]   (review before any GPU time)
+  rundoc watch    --file|--cmd|--stdin  --run NAME  [--backend ...] [--goal TEXT] [--auto-stop [N]] [--on-fault CMD]
   rundoc outcome  RUN LABEL [--at-step N] [--end-step N] [--censored] [--note TEXT]
   rundoc stop     RUN [--why TEXT]          (trainer with RundocCallback saves a checkpoint and stops)
   rundoc intervene RUN "WHAT CHANGED" [--at-step N]
@@ -18,7 +21,13 @@ USAGE = """rundoc: a doctor that watches ML training runs
 def cli():
     args = sys.argv[1:]
     cmd = args[0] if args else ""
-    if cmd == "watch":
+    if cmd == "modal":
+        from .modal_run import main
+        main(args[1:])
+    elif cmd == "preflight":
+        from .preflight import main
+        main(args[1:])
+    elif cmd == "watch":
         from .watch import main
         main(args[1:])
     elif cmd == "outcome":

@@ -110,3 +110,50 @@ class RundocCallback(TrainerCallback):
             self._keep(f"training finished at step {state.global_step}")
             lines, age, total = self.tail.snapshot()
             self.doc.check(lines, age, total, self.tail.state.rows_copy())
+
+
+class ModalStopCallback(TrainerCallback):
+    """The in-container half of `rundoc modal --auto-stop`: no doctor, no API key, just a listener.
+
+        from rundoc.callback import ModalStopCallback
+        trainer = Trainer(..., callbacks=[ModalStopCallback(run=run)])
+
+    `run` must equal the `--run` name given to `rundoc modal`. The container does not inherit your
+    local environment, so pass it in as a function argument (rundoc modal f.py::sft --run X -- --run X).
+
+    `rundoc modal` watches the job from your machine. When it decides to stop, it sets
+    modal.Dict("rundoc-stop")[run]. Every rank polls that key (at most every `poll_s` seconds), so
+    all ranks save a checkpoint and stop on the same step. Put output_dir on a mounted Volume and
+    commit it after training, or the checkpoint dies with the container.
+    """
+
+    def __init__(self, run: str, poll_s: float = 15, save_on_stop: bool = True, dict_name: str = "rundoc-stop"):
+        import modal
+        self.run, self.poll_s, self.save_on_stop = run, poll_s, save_on_stop
+        self.flags = modal.Dict.from_name(dict_name, create_if_missing=True)
+        self.last, self.done = 0.0, False
+
+    def on_train_begin(self, args, state, control, **kw):
+        if state.is_world_process_zero:
+            try:
+                self.flags.pop(self.run, None)  # a flag left over from an earlier run with this name
+            except Exception:  # noqa: BLE001
+                pass
+
+    def on_step_end(self, args, state, control, **kw):
+        if self.done or time.time() - self.last < self.poll_s:
+            return
+        self.last = time.time()
+        try:
+            info = self.flags.get(self.run)
+        except Exception:  # noqa: BLE001  never break training over the flag
+            return
+        if not info:
+            return
+        self.done = True
+        if self.save_on_stop:
+            control.should_save = True
+        control.should_training_stop = True
+        if state.is_world_process_zero:
+            print(f"[rundoc] stop at step {state.global_step}: {info.get('fault', 'requested')}"
+                  + (" (saving checkpoint)" if self.save_on_stop else ""), flush=True)

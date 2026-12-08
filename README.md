@@ -76,6 +76,42 @@ python scripts/demo_replay.py examples/replays/lr_x30.json --rate 4 \
   | rundoc tui --stdin --run demo --backend meta --every 8
 ```
 
+### Modal
+
+`rundoc modal` wraps one `modal run` job: it reviews the job before any GPU time is spent, launches
+it, watches it, stops it if it goes wrong, and reports what it cost.
+
+```bash
+rundoc modal train_modal.py::sft --run sft3 --backend openrouter \
+  --goal "shorter code at the same pass@1, on MBPP and HumanEval-style prompts" \
+  --data sample.jsonl --auto-stop -- --epochs 2
+```
+
+- **Before:** `rundoc preflight` checks the script and the data sample. Rule checks cover missing
+  checkpoints, no eval during training, GPU functions without a timeout, outputs that never reach a
+  Volume, a dataset that is mostly one prompt format. The model then judges whether the planned eval
+  can show that the goal was met. High-severity problems block the launch unless you pass `--yes`.
+  It also runs on its own: `rundoc preflight train_modal.py::sft --goal "..."`.
+- **During:** the job runs with `modal run --detach` and its output is checked like `rundoc watch`,
+  with the goal included in every check.
+- **Stopping:** add `ModalStopCallback` to the trainer inside the container. On an auto-stop, rundoc
+  sets a flag in the Modal Dict `rundoc-stop`, and the callback saves a checkpoint and stops all
+  ranks. If the job is still running after `--grace` seconds, `modal app stop` ends it.
+
+  The container does not see your local environment, so pass the run name to the function yourself
+  and use the same name as `--run`:
+
+  ```python
+  from rundoc.callback import ModalStopCallback
+  trainer = Trainer(..., callbacks=[ModalStopCallback(run=run)])  # run: a function argument
+  ```
+
+  ```bash
+  rundoc modal train_modal.py::sft --run sft3 --auto-stop -- --run sft3
+  ```
+- **After:** wall time, GPU and an estimated GPU cost, and the step where eval was best compared with
+  the step the run ended on. Saved to `~/.rundoc/runs/<run>/summary.json` with `preflight.json`.
+
 ### Trainer callback
 
 Works with Hugging Face `Trainer` and trainers built on it (TRL, Halo).
@@ -137,6 +173,8 @@ The test set is small and these results are preliminary.
 | `rundoc/watch.py` | Log tailing, check loop, alerts, run records |
 | `rundoc/backends.py` | Model backends |
 | `rundoc/callback.py` | Trainer callback |
+| `rundoc/preflight.py` | Review of a job before launch: rule checks and model review |
+| `rundoc/modal_run.py` | `rundoc modal`: preflight, launch, watch, stop, cost report |
 | `rundoc/records.py` | Outcomes and training data export |
 | `rundoc/digest.py`, `rundoc/prompt.py` | Log digest, labels, prompt, response parser |
 | `rundoc/rules.py` | Rules baseline |

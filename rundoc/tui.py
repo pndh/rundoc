@@ -227,7 +227,10 @@ class App_(App):
             lines, age, total = self.tail.snapshot()
             fresh = total != self.last_checked_total and time.time() - self.last_check >= self.a.every
             ended = self.tail.ended and total != self.last_checked_total
-            if lines and (fresh or ended):
+            # no metrics yet (image build, model download): nothing to judge, so no periodic checks;
+            # if the source ends before any metric, one check explains the crash
+            started = bool(self.state.rows_copy())
+            if lines and ((fresh and started) or ended):
                 self.run_check()
         if self.stop_armed and time.time() - self.stop_armed > 3:
             self.stop_armed = 0.0

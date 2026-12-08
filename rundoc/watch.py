@@ -89,8 +89,10 @@ class Doctor:
     """One check = digest the recent log, ask the backend, record the answer."""
 
     def __init__(self, run: str, backend: backends.Backend, discord_hook: str | None = None,
-                 on_fault: str | None = None, quiet: bool = False, auto_stop: int = 0):
+                 on_fault: str | None = None, quiet: bool = False, auto_stop: int = 0, goal: str | None = None):
         self.run, self.backend, self.hook, self.on_fault, self.quiet = run, backend, discord_hook, on_fault, quiet
+        self.goal = goal  # what the run is for; shown to the doctor on every check
+        self.stop_hook = None  # extra way to stop the job (e.g. a Modal Dict flag), called with the stop info
         self.auto_stop = auto_stop  # stop after this many stop-type verdicts in a row (0 = never)
         self.stop_streak, self.stopped = 0, False
         self.dir = RUNS_DIR / run
@@ -107,6 +109,9 @@ class Doctor:
 
     def check(self, lines: list[str], age: float, total: int, rows: list[dict] | None = None) -> dict | None:
         window = build_window(lines, self.run[:40], _dur(age), rows)
+        if self.goal:
+            head, _, body = window.partition("\n")
+            window = f"{head}\n[goal] {self.goal}\n{body}"
         t0 = time.time()
         try:
             raw = self.backend.chat(build_prompt(window))
@@ -140,6 +145,11 @@ class Doctor:
                 discord(self.hook, msg)
             except Exception as e:  # noqa: BLE001
                 self.say(f"discord failed: {e}")
+        if self.stop_hook:
+            try:
+                self.stop_hook(info)
+            except Exception as e:  # noqa: BLE001
+                self.say(f"stop hook failed: {e}")
         if self.on_fault:  # jobs without the callback: e.g. 'modal app stop -y ap-XXXX' (no checkpoint save)
             self.say(f"running on-fault command: {self.on_fault}")
             subprocess.run(self.on_fault, shell=True)
@@ -172,6 +182,30 @@ class Doctor:
             subprocess.run(self.on_fault, shell=True)
 
 
+def run_loop(doc: Doctor, tail: Tail, every: float = 60, stall_check: float = 600, once: bool = False):
+    """Check when new lines have arrived (at most every `every` s), when the log goes quiet for
+    `stall_check` s, and once more after the stream ends."""
+    last_total, last_check = -1, 0.0
+    while True:
+        time.sleep(1 if once else 2)
+        lines, age, total = tail.snapshot()
+        if not lines:
+            if tail.ended:
+                break
+            continue
+        now = time.time()
+        fresh = total != last_total and now - last_check >= every
+        quiet = total == last_total and age >= stall_check and now - last_check >= stall_check
+        if not (fresh or quiet or once or (tail.ended and total != last_total)):
+            if tail.ended and total == last_total:
+                break
+            continue
+        last_total, last_check = total, now
+        doc.check(lines, age, total, tail.state.rows_copy())
+        if once:
+            break
+
+
 def add_backend_args(ap: argparse.ArgumentParser):
     ap.add_argument("--backend", default=os.environ.get("RUNDOC_BACKEND", "local"), choices=list(backends.PRESETS))
     ap.add_argument("--model", default=os.environ.get("RUNDOC_MODEL"))
@@ -194,9 +228,11 @@ def main(argv=None):
                     help="after N stop-type verdicts in a row (default 2), write the run's STOP file so a trainer "
                          "using RundocCallback saves a checkpoint and stops; --on-fault then runs too")
     ap.add_argument("--once", action="store_true", help="check the current log once and exit")
+    ap.add_argument("--goal", help="what the run is for; every check is judged against it")
     a = ap.parse_args(argv)
 
-    doc = Doctor(a.run, backends.make(a.backend, a.model, a.endpoint), a.discord, a.on_fault, auto_stop=a.auto_stop)
+    doc = Doctor(a.run, backends.make(a.backend, a.model, a.endpoint), a.discord, a.on_fault, auto_stop=a.auto_stop,
+                 goal=a.goal)
     tail = Tail()
     if a.file:
         tail.follow_file(a.file)
@@ -206,26 +242,8 @@ def main(argv=None):
     else:
         tail.follow_stream(sys.stdin)
 
-    last_total, last_check = -1, 0.0
     doc.say(f"watching {a.run} with {doc.backend.name}:{doc.backend.model} -> {doc.dir}")
-    while True:
-        time.sleep(1 if a.once else 2)
-        lines, age, total = tail.snapshot()
-        if not lines:
-            if tail.ended:
-                break
-            continue
-        now = time.time()
-        fresh = total != last_total and now - last_check >= a.every
-        quiet = total == last_total and age >= a.stall_check and now - last_check >= a.stall_check
-        if not (fresh or quiet or a.once or (tail.ended and total != last_total)):
-            if tail.ended and total == last_total:
-                break
-            continue
-        last_total, last_check = total, now
-        doc.check(lines, age, total, tail.state.rows_copy())
-        if a.once:
-            break
+    run_loop(doc, tail, a.every, a.stall_check, a.once)
     doc.say(f"done; tokens in={doc.backend.usage_in} out={doc.backend.usage_out}")
 
 

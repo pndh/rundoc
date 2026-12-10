@@ -7,16 +7,18 @@ loss diverging, overfitting, exploding gradients, NaNs. It also forecasts the fa
 Ministral-3-8B post-trained with Halo, and it ships inside **rundoc** (github.com/pndh/rundoc), an open
 tool that watches fine-tuning and post-training runs locally, inside a Hugging Face Trainer, or on Modal.
 
-| Held-out real training logs | Base Ministral-8B | Muse Wonder 1.0 | Muse Spark 1.3 | **Run Doctor** |
-|---|---|---|---|---|
-| D1 label accuracy (300 windows) | 0.158 | 0.793 | 0.843 | **0.838** |
-| D2 label accuracy (214 windows) | 0.126 | 0.617 | 0.682 | **0.709** |
-| D1 forecast recall | 0.078 | 0.123 | 0.041 | **0.557** |
-| D2 forecast recall | 0.070 | 0.197 | 0.127 | **0.554** |
+| Held-out real training logs | Base Ministral-8B | Muse Wonder 1.0 | Muse Spark 1.3 | Claude Sonnet 5.5 | GPT-5.6 Terra | **Run Doctor** |
+|---|---|---|---|---|---|---|
+| D1 label accuracy (300 windows) | 0.158 | 0.793 | 0.843 | 0.847 | **0.863** | 0.838 |
+| D2 label accuracy (214 windows) | 0.126 | 0.617 | 0.682 | 0.664 | **0.734** | 0.709 |
+| D1 forecast recall | 0.078 | 0.123 | 0.041 | 0.274 | 0.233 | **0.557** |
+| D2 forecast recall | 0.070 | 0.197 | 0.127 | 0.296 | 0.190 | **0.554** |
 
 Post-training takes the 8B model from 16% to 84% label accuracy. It beats Muse Wonder, beats Muse Spark on
-D2 and matches it on D1, and catches 3 to 13 times more upcoming faults than either Muse model. It raises
-more false alarms than Muse Spark (details in Results).
+D2 and matches it on D1, and catches 3 to 13 times more upcoming faults than either Muse model. GPT-5.6 Terra
+names the current fault a little better (0.863 vs 0.838), but Run Doctor forecasts about twice as many of the
+faults that later happen as GPT-5.6 Terra or Claude Sonnet 5.5. It raises more false alarms than Muse Spark
+(details in Results).
 
 ## Why
 
@@ -29,8 +31,8 @@ log early. A watcher that reads the log, understands it and stops the run at the
 General LLMs can read a log, but they make two mistakes we measured:
 
 - An untrained 8B model flags almost everything: 87–92% of healthy windows get a fault.
-- Frontier models diagnose well but almost never forecast. Muse Spark forecasts 4% of the faults that
-  then happen.
+- Frontier models diagnose well but rarely forecast. Muse Spark forecasts 4% of the faults that then happen,
+  Claude Sonnet 5.5 and GPT-5.6 Terra 23–30%.
 
 ## What it does
 
@@ -88,7 +90,8 @@ Test sets, all held out by author:
 - **D2:** 214 event windows (val + test) from 71 runs
 - **C:** 15 hand-built windows covering rarer faults
 
-Base and Run Doctor are means over 3 sampled seeds. The Muse models are one greedy pass through the API.
+Base and Run Doctor are means over 3 sampled seeds. The Muse, Claude and GPT models are one greedy pass through
+an API (Claude Sonnet 5.5 and GPT-5.6 Terra through OpenRouter, reasoning off, the same prompt; `frontier.py`).
 
 **D1**
 
@@ -98,8 +101,10 @@ Base and Run Doctor are means over 3 sampled seeds. The Muse models are one gree
 | Alert rules (no model) | 0.720 | 0.289 | 3.6% | 0 | n/a | 0% |
 | Base Ministral-8B | 0.158 | 0.202 | 87.1% | 0.078 | 0.029 | 84.0% |
 | Muse Wonder 1.0 | 0.793 | 0.540 | 12.6% | 0.123 | 0.321 | 8.0% |
-| Muse Spark 1.3 | **0.843** | **0.753** | **5.4%** | 0.041 | 0.231 | **5.3%** |
-| **Run Doctor** | 0.838 | 0.703 | 7.5% | **0.557** | **0.570** | 19.1% |
+| Muse Spark 1.3 | 0.843 | 0.753 | **5.4%** | 0.041 | 0.231 | **5.3%** |
+| Claude Sonnet 5.5 | 0.847 | 0.543 | 5.8% | 0.274 | **0.667** | 6.7% |
+| GPT-5.6 Terra | **0.863** | **0.813** | 11.2% | 0.233 | 0.630 | 6.0% |
+| **Run Doctor** | 0.838 | 0.703 | 7.5% | **0.557** | 0.570 | 19.1% |
 
 **D2**
 
@@ -110,7 +115,9 @@ Base and Run Doctor are means over 3 sampled seeds. The Muse models are one gree
 | Base Ministral-8B | 0.126 | 0.129 | 91.9% | 0.070 | 0.077 |
 | Muse Wonder 1.0 | 0.617 | 0.375 | 30.0% | 0.197 | 0.651 |
 | Muse Spark 1.3 | 0.682 | 0.395 | **12.1%** | 0.127 | 0.643 |
-| **Run Doctor** | **0.709** | **0.490** | 20.5% | **0.554** | **0.912** |
+| Claude Sonnet 5.5 | 0.664 | 0.389 | 18.6% | 0.296 | 0.824 |
+| GPT-5.6 Terra | **0.734** | 0.484 | 23.6% | 0.190 | 0.750 |
+| **Run Doctor** | 0.709 | **0.490** | 20.5% | **0.554** | **0.912** |
 
 Most windows are healthy (223 of 300 in D1, 140 of 214 in D2), so a model that always answers "healthy"
 already gets 0.743 label accuracy on D1. Label accuracy alone undersells the gap: the measures that separate a
@@ -119,6 +126,14 @@ alert-rules row is rundoc's no-model baseline (NaN/inf, OOM and kill keywords, s
 threshold, eval loss rising). As shipped, its loss-spike rule calls 71% of healthy D1 windows a fault (label
 accuracy 0.217), so the row shows it with that rule turned off. We chose that after seeing this eval, so the
 row is optimistic for the rules. Rules have no forecast, so their forecast recall is 0.
+
+Against frontier models: GPT-5.6 Terra names the current fault better than Run Doctor (D1 label accuracy 0.863
+vs 0.838, macro F1 0.813 vs 0.703), and Claude Sonnet 5.5 is level on accuracy with fewer false alarms. Where
+Run Doctor leads is the forecast: it names about twice as many of the faults that later happen (D1 forecast
+recall 0.557 vs 0.274 and 0.233; D2 0.554 vs 0.296 and 0.190), with the best D2 forecast precision (0.912). It
+does this as an 8B model on your own GPU. The frontier models cost $0.009 to $0.011 per check through the API,
+about $6 for a 10-hour run checked every minute. Run Doctor also learned our outcome-based label definitions
+in training, while the API models only read them in the prompt.
 
 How to read the metrics:
 - **False alarms:** the share of healthy windows called a fault.
@@ -238,6 +253,7 @@ Code: github.com/pndh/rundoc. Writeup page: rundocwriteup.lovable.app.
 - Halo (White Circle)
 - Public Hugging Face training logs (`trainer_state.json` files of public model repos)
 - Muse Spark 1.3 (Meta API) for explanations
+- Claude Sonnet 5.5 (Anthropic) and GPT-5.6 Terra (OpenAI), through OpenRouter, as baselines only
 - SmolLM2 (Hugging Face) and Qwen2.5 (Alibaba) for injection runs
 - Spider (CC BY-SA 4.0) for the live SQL run
 
@@ -253,4 +269,6 @@ Code: github.com/pndh/rundoc. Writeup page: rundocwriteup.lovable.app.
 - **Hugging Face:** source training logs, private results repo, model and dataset hosting.
 - **Meta API:** Muse Spark 1.3 (teacher explanations, baseline, rundoc's interim doctor) and Muse Wonder
   1.0 (baseline).
+- **OpenRouter:** the Claude Sonnet 5.5 and GPT-5.6 Terra baselines, one pass over D1 and D2, about $10.50;
+  also one of rundoc's backends (`--backend openrouter`).
 - **Lovable:** hosts this writeup.

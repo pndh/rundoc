@@ -16,6 +16,7 @@ import argparse
 import datetime as dt
 import json
 import math
+import re
 import os
 import subprocess
 import sys
@@ -39,11 +40,15 @@ except ImportError:  # pragma: no cover
 
 # ------------------------------------------------------------------ helpers
 
+TASK_SCORE = re.compile(r"^(eval|test|val)[_/].*(acc|pass|score|f1|exact|correct|success|win)", re.I)
+
 GROUPS = [  # (title, predicate, max series). First 4 groups with data become the charts.
+    # the held-out task score first: it is the curve that says whether the model is getting better
+    ("task score (held out)", lambda k: bool(TASK_SCORE.search(k)) and "loss" not in k and "runtime" not in k, 2),
     ("loss", lambda k: "loss" in k, 4),
-    ("grad norm", lambda k: "grad_norm" in k, 2),
     ("reward", lambda k: "reward" in k and "std" not in k, 3),
     ("kl / entropy", lambda k: k.split("/")[-1] in ("kl", "entropy") or k.endswith(("_kl", "_entropy")), 3),
+    ("grad norm", lambda k: "grad_norm" in k, 2),
     ("completion length", lambda k: "length" in k and "std" not in k, 2),
     ("eval", lambda k: k.startswith("eval_") and "loss" not in k, 3),
     ("learning rate", lambda k: k in ("learning_rate", "lr"), 1),

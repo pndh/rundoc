@@ -3,6 +3,7 @@
   modal deploy infra/modal_rundoc.py
   python infra/modal_rundoc.py base  <run_name>          # base Ministral on test sets A_in, A_fmt, C
   python infra/modal_rundoc.py sft   <run_name>          # Halo LoRA SFT -> merge -> eval (3 seeds)
+  python infra/modal_rundoc.py publish <run_name> FROM=rd_v03   # merge, upload as huynp2/run-doctor-8b, run the judges' eval
 
 Results and the adapter go to the HF dataset repo under runs/<run_name>. Upload failures are
 reported loudly (we were bitten by a silent one).
@@ -34,7 +35,7 @@ st eval {model}
 """
 
 
-OVERRIDES = ["SFT_SEED", "SFT_EPOCHS", "TRAIN", "SETS", "EVAL_FLAGS", "SEEDS", "FROM", "RUN"]
+OVERRIDES = ["SFT_SEED", "SFT_EPOCHS", "TRAIN", "SETS", "EVAL_FLAGS", "SEEDS", "FROM", "RUN", "MODEL_REPO"]
 
 
 def _env(env: dict):
@@ -110,6 +111,36 @@ def evalonly(run: str, env: dict):
 hf download {REPO} --repo-type dataset --include "runs/{src}/adapter/*" --local-dir /dl > /dev/null || {{ st ADAPTER DOWNLOAD FAILED; exit 1; }}
 st merge; python infra/merge_lora.py --base /m --ckpt /dl/runs/{src}/adapter --out /merged > /out/merge.log 2>&1 || {{ tail -20 /out/merge.log; st MERGE FAILED; sync; exit 1; }}
 """ + EVAL.replace("{model}", "/merged").replace("{seeds}", seeds) + 'st done; sync'
+    return _run(sh)
+
+
+HALO_EVAL = pathlib.Path.home() / "halo-private/competition/run_doctor/eval.py"
+pub_image = image.add_local_file(HALO_EVAL, "/halo_eval.py") if HALO_EVAL.exists() else image
+
+
+@app.function(image=pub_image, gpu="H100", timeout=2 * 3600, memory=96 * 1024, cpu=8,
+              secrets=[modal.Secret.from_name("hf-pndh"), modal.Secret.from_name("hf-huynp2")])
+def publish(run: str, env: dict):
+    """Merge runs/<FROM>/adapter, upload it as a full model to MODEL_REPO with the huynp2 token, then run the
+    judges' eval command (competition/run_doctor/eval.py) on the uploaded model and on the base model, and a
+    24-window smoke of its transformers fallback. Results sync to runs/<run>."""
+    _env(env)
+    src, dst = env.get("FROM", "rd_v03"), env.get("MODEL_REPO", "huynp2/run-doctor-8b")
+    sh = COMMON.replace("{repo}", REPO).replace("{run}", run) + f"""
+hf download {REPO} --repo-type dataset --include "runs/{src}/adapter/*" --local-dir /dl > /dev/null || {{ st ADAPTER DOWNLOAD FAILED; exit 1; }}
+st merge; python infra/merge_lora.py --base /m --ckpt /dl/runs/{src}/adapter --out /merged > /out/merge.log 2>&1 || {{ tail -20 /out/merge.log; st MERGE FAILED; sync; exit 1; }}
+cp infra/model_card.md /merged/README.md; ls /merged | head -30
+st upload {dst}
+( export HF_TOKEN=$HUYNP2_TOKEN; hf repos create {dst} --private --exist-ok > /dev/null 2>&1; hf upload {dst} /merged . > /out/upload.log 2>&1 ) || {{ tail -5 /out/upload.log; st UPLOAD FAILED; sync; exit 1; }}
+st uploaded; wait $PV || {{ tail -20 /out/setup_vllm.log; st VLLM SETUP FAILED; sync; exit 1; }}
+export HF_TOKEN=$HUYNP2_TOKEN  # the model and data repos are private until the final submission
+st judge eval: {dst}
+/venvs/vllm/bin/python /halo_eval.py --model {dst} --out /out/judge_ours 2>&1 | tee /out/judge_ours.log | grep -vE "INFO|WARNING|it/s" | tail -12
+st judge eval: base
+/venvs/vllm/bin/python /halo_eval.py --model mistralai/Ministral-3-8B-Instruct-2512-BF16 --out /out/judge_base 2>&1 | tee /out/judge_base.log | grep -vE "INFO|WARNING|it/s" | tail -12
+st transformers fallback smoke
+python /halo_eval.py --model /merged --limit 24 --seeds 1 --out /out/judge_tf 2>&1 | tee /out/judge_tf.log | grep -vE "INFO|WARNING|it/s" | tail -8
+st done; sync"""
     return _run(sh)
 
 

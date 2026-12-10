@@ -241,3 +241,4 @@ Code: github.com/pndh/rundoc. Writeup page: rundocwriteup.lovable.app.
 - **Hugging Face:** source training logs, private results repo, model and dataset hosting.
 - **Meta API:** Muse Spark 1.3 (teacher explanations, baseline, rundoc's interim doctor) and Muse Wonder
   1.0 (baseline).
+- **Lovable:** hosts this writeup.

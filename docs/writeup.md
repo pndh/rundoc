@@ -94,6 +94,8 @@ Base and Run Doctor are means over 3 sampled seeds. The Muse models are one gree
 
 | | Label acc | Macro F1 | False alarms | Forecast recall | Forecast precision | Forecast false alarms |
 |---|---|---|---|---|---|---|
+| Always "healthy" (no model) | 0.743 | 0.284 | 0% | 0 | n/a | 0% |
+| Alert rules (no model) | 0.720 | 0.289 | 3.6% | 0 | n/a | 0% |
 | Base Ministral-8B | 0.158 | 0.202 | 87.1% | 0.078 | 0.029 | 84.0% |
 | Muse Wonder 1.0 | 0.793 | 0.540 | 12.6% | 0.123 | 0.321 | 8.0% |
 | Muse Spark 1.3 | **0.843** | **0.753** | **5.4%** | 0.041 | 0.231 | **5.3%** |
@@ -103,10 +105,20 @@ Base and Run Doctor are means over 3 sampled seeds. The Muse models are one gree
 
 | | Label acc | Macro F1 | False alarms | Forecast recall | Forecast precision |
 |---|---|---|---|---|---|
+| Always "healthy" (no model) | 0.654 | 0.158 | 0% | 0 | n/a |
+| Alert rules (no model) | 0.636 | 0.312 | 6.4% | 0 | n/a |
 | Base Ministral-8B | 0.126 | 0.129 | 91.9% | 0.070 | 0.077 |
 | Muse Wonder 1.0 | 0.617 | 0.375 | 30.0% | 0.197 | 0.651 |
 | Muse Spark 1.3 | 0.682 | 0.395 | **12.1%** | 0.127 | 0.643 |
 | **Run Doctor** | **0.709** | **0.490** | 20.5% | **0.554** | **0.912** |
+
+Most windows are healthy (223 of 300 in D1, 140 of 214 in D2), so a model that always answers "healthy"
+already gets 0.743 label accuracy on D1. Label accuracy alone undersells the gap: the measures that separate a
+doctor from a constant answer are macro F1 (Run Doctor 0.703 vs 0.284) and forecast recall (0.557 vs 0). The
+alert-rules row is rundoc's no-model baseline (NaN/inf, OOM and kill keywords, stall timeout, grad-norm
+threshold, eval loss rising). As shipped, its loss-spike rule calls 71% of healthy D1 windows a fault (label
+accuracy 0.217), so the row shows it with that rule turned off. We chose that after seeing this eval, so the
+row is optimistic for the rules. Rules have no forecast, so their forecast recall is 0.
 
 How to read the metrics:
 - **False alarms:** the share of healthy windows called a fault.

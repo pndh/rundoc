@@ -218,7 +218,7 @@ python infra/modal_rundoc.py base base_v03eval \
 ```
 
 Model: huggingface.co/huynp2/run-doctor-8b. Dataset: huggingface.co/datasets/huynp2/run-doctor-data.
-Code: github.com/pndh/rundoc. Writeup page: huggingface.co/spaces/huynp2/run-doctor.
+Code: github.com/pndh/rundoc. Writeup page: rundocwriteup.lovable.app.
 
 ## Third-party materials
 
